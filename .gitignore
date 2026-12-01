@@ -14,6 +14,7 @@ lerna-debug.log*
 
 # OS
 .DS_Store
+Thumbs.db
 
 # Tests
 /coverage
@@ -37,14 +38,19 @@ lerna-debug.log*
 
 # dotenv environment variable files
 .env
-.env.development.local
-.env.test.local
-.env.production.local
-.env.local
+.env.*
+!.env.example
 
-# temp directory
+# Certificates & private keys
+*.crt
+*.pem
+*.key
+
+# temp & cache directory
 .temp
 .tmp
+.eslintcache
+*.tsbuildinfo
 
 # Runtime data
 pids

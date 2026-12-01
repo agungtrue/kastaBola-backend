@@ -10,22 +10,21 @@ import {
   Index,
 } from 'typeorm';
 import type { Relation } from 'typeorm';
-import { Team } from '../../teams/entities/team.entity.js';
-import { PlayerPosition } from '../../../common/enums/identity.enum.js';
+import { Customer } from '../../customers/entities/customer.entity.js';
+import { PlayerPosition, DominantFoot } from '../../../common/enums/identity.enum.js';
+import { TeamPlayer } from '../../players/entities/team_players.entity.js';
 import { MatchLineup } from '../../matches/entities/match-lineup.entity.js';
 
 @Entity('players')
-@Index(['teamId', 'isActive', 'number'])
-@Index(['teamId', 'position'])
+@Index(['customerId'], { unique: true, where: '"customerId" IS NOT NULL' })
+@Index(['nickname'], { unique: true, where: '"nickname" IS NOT NULL' })
 export class Player {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
-  @Column({ type: 'uuid' })
-  teamId: string;
-
-  @Column({ type: 'int' })
-  number: number;
+  // Nullable agar kapten tim bisa buat "Ghost/Dummy Player" sebelum pemain daftar akun
+  @Column({ type: 'uuid', nullable: true })
+  customerId: string | null;
 
   @Column({ type: 'varchar', length: 120 })
   fullName: string;
@@ -36,14 +35,26 @@ export class Player {
   @Column({ type: 'enum', enum: PlayerPosition, default: PlayerPosition.MF })
   position: PlayerPosition;
 
+  @Column({ type: 'enum', enum: DominantFoot, default: DominantFoot.RIGHT })
+  dominantFoot: DominantFoot;
+
   @Column({ type: 'varchar', length: 255, nullable: true })
-  avatarUrl: string;
+  avatarUrl: string | null;
 
-  @Column({ type: 'boolean', default: false })
-  isCaptain: boolean;
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  bannerUrl: string | null;
 
-  @Column({ type: 'boolean', default: true })
-  isActive: boolean;
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  city: string | null;
+
+  @Column({ type: 'text', nullable: true })
+  bio: string | null;
+
+  @Column({ type: 'jsonb', nullable: true })
+  socialMedia: {
+    instagram?: string | null;
+    tiktok?: string | null;
+  } | null;
 
   @CreateDateColumn()
   createdAt: Date;
@@ -51,10 +62,14 @@ export class Player {
   @UpdateDateColumn()
   updatedAt: Date;
 
-  // Relations
-  @ManyToOne(() => Team, (team) => team.players, { onDelete: 'CASCADE' })
-  @JoinColumn({ name: 'teamId' })
-  team: Relation<Team>;
+  // Relasi ke User / Account KastaBola
+  @ManyToOne(() => Customer, (customer) => customer.players, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'customerId' })
+  customer: Relation<Customer>;
+
+  // Relasi ke Tim-Tim yang Diikuti (Maksimal 3 Tim Aktif via team_players)
+  @OneToMany(() => TeamPlayer, (teamPlayer) => teamPlayer.player)
+  teamPlayers: Relation<TeamPlayer>[];
 
   @OneToMany(() => MatchLineup, (lineup) => lineup.player)
   lineups: MatchLineup[];

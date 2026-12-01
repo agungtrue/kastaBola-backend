@@ -4,7 +4,7 @@ import { Repository } from 'typeorm';
 import { Team } from '../teams/entities/team.entity.js';
 import { MatchEvent } from '../matches/entities/match-event.entity.js';
 import { Match } from '../matches/entities/match.entity.js';
-import { MatchStatus, GameMode } from '../../common/enums/identity.enum.js';
+import { MatchStatus } from '../../common/enums/identity.enum.js';
 
 @Injectable()
 export class LeaderboardService {

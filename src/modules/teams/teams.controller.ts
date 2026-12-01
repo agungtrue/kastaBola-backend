@@ -1,16 +1,28 @@
 import {
   Controller,
   Get,
+  Delete,
   Post,
   Body,
   Param,
   HttpCode,
   HttpStatus,
+  Query,
+  UseGuards,
+  Request,
+  Req,
+  ParseUUIDPipe,
+  Patch,
 } from '@nestjs/common';
 import { TeamsService } from './teams.service.js';
 import { PlayersService } from '../players/players.service.js';
+import { AddPlayerDto } from '../players/dto/add-player.dto.js';
 import { CreateTeamDto } from './dto/create-team.dto.js';
 import { CreatePlayerDto } from '../players/dto/create-player.dto.js';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { SearchTeamsForEoDto } from './dto/search-teams-for-eo.dto.js';
+import { AddCustomTeamRosterDto } from './dto/manage-custom-roster.dto.js';
+import { UpdateTeamDto } from './dto/update-team.dto.js';
 
 @Controller('teams')
 export class TeamsController {
@@ -21,29 +33,106 @@ export class TeamsController {
 
   // POST /api/teams -> Buat profil tim baru
   @Post()
+  @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.CREATED)
-  async createTeam(@Body() createTeamDto: CreateTeamDto) {
-    return await this.teamsService.createTeam(createTeamDto);
+  async createTeam(@Body() createTeamDto: CreateTeamDto, @Request() req: any) {
+    return await this.teamsService.createTeam(createTeamDto, req.user.id);
+  }
+
+  @Get('my-teams')
+  @UseGuards(JwtAuthGuard)
+  async getMyTeams(@Request() req: any) {
+    return this.teamsService.getMyTeams(req.user?.id || null);
+  }
+  @Get('search-player')
+  @UseGuards(JwtAuthGuard)
+  async searchPlayer(@Query('identifier') identifier: string) {
+    // invite from dashboard page
+    return this.playersService.searchCustomerForInvite(identifier);
+  }
+
+  @Get('search-for-eo')
+  @UseGuards(JwtAuthGuard)
+  async searchTeamsForEo(@Req() req: any, @Query() dto: SearchTeamsForEoDto) {
+    const customerId = req.user.id ?? req.user.sub;
+    return this.teamsService.searchTeamsForEo(customerId, dto);
+  }
+
+  @Get('players/search')
+  @UseGuards(JwtAuthGuard)
+  async searchPlayersForRoster(@Query('q') q: string) {
+    // invite from event manage page
+    return this.teamsService.searchPlayersForRoster(q);
+  }
+
+  @Get('public')
+  async getPublicTeams(
+    @Query('search') search?: string,
+    @Query('region') region?: string,
+    @Query('status') status?: string,
+    @Query('sortBy') sortBy?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.teamsService.getPublicTeams({
+      search,
+      region,
+      status,
+      sortBy,
+      page: page ? Number(page) : 1,
+      limit: limit ? Number(limit) : 12,
+    });
   }
 
   // GET /api/teams/:slug -> Get profil publik tim + Roster Pemain + Stats
   @Get(':slug')
+  // @UseGuards(JwtAuthGuard)
   async getTeamBySlug(@Param('slug') slug: string) {
     return await this.teamsService.findBySlug(slug);
   }
 
-  // POST /api/teams/:id/players -> Tambah pemain baru ke Roster Tim
-  @Post(':id/players')
-  @HttpCode(HttpStatus.CREATED)
-  async addPlayerToTeam(
-    @Param('id') teamId: string,
-    @Body() createPlayerDto: CreatePlayerDto,
+  @Patch(':teamId')
+  @UseGuards(JwtAuthGuard)
+  async updateTeam(
+    @Param('teamId', ParseUUIDPipe) teamId: string,
+    @Body() updateTeamDto: UpdateTeamDto,
+    @Req() req: any,
   ) {
-    const player = await this.playersService.createPlayer(
-      teamId,
-      createPlayerDto,
-    );
+    const customerId: string = req.user.id ?? req.user.sub;
+    return await this.teamsService.updateTeam(teamId, customerId, updateTeamDto);
+  }
 
-    return player
+  @Post(':teamId/players')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(HttpStatus.CREATED)
+  async addPlayer(@Param('teamId') teamId: string, @Body() dto: AddPlayerDto) {
+    return this.playersService.addPlayerToTeam(teamId, dto);
+  }
+
+  @Get(':teamId/roster')
+  async getTeamRoster(@Param('teamId', ParseUUIDPipe) teamId: string) {
+    return this.teamsService.getTeamRoster(teamId);
+  }
+
+  @Post(':teamId/roster')
+  @UseGuards(JwtAuthGuard)
+  async addPlayerToCustomTeam(
+    @Req() req: any,
+    @Param('teamId', ParseUUIDPipe) teamId: string,
+    @Body() dto: AddCustomTeamRosterDto,
+  ) {
+    const customerId = req.user.id ?? req.user.sub;
+    return this.teamsService.addPlayerToCustomTeam(customerId, teamId, dto);
+  }
+
+  @Delete(':teamId/roster/:playerId')
+  @UseGuards(JwtAuthGuard)
+  async removePlayerFromCustomTeam(
+    @Req() req: any,
+    @Param('teamId', ParseUUIDPipe) teamId: string,
+    @Param('playerId', ParseUUIDPipe) playerId: string,
+  ) {
+    const customerId = req.user.id ?? req.user.sub;
+    return this.teamsService.removePlayerFromCustomTeam(customerId, teamId, playerId);
   }
 }

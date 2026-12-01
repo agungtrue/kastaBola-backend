@@ -6,11 +6,7 @@ import { Player } from '../players/entities/player.entity.js';
 import { Match } from '../matches/entities/match.entity.js';
 import { MatchEvent } from '../matches/entities/match-event.entity.js';
 import { MatchLineup } from '../matches/entities/match-lineup.entity.js';
-import {
-  MatchStatus,
-  MatchEventType,
-  CardType,
-} from '../../common/enums/identity.enum.js';
+import { MatchStatus, MatchEventType, CardType } from '../../common/enums/identity.enum.js';
 
 @Injectable()
 export class AnalyticsService {
@@ -61,8 +57,8 @@ export class AnalyticsService {
 
     const history = matches.map((match) => {
       const isTeamAHome = match.homeTeamId === teamA.id;
-      const scoreA = isTeamAHome ? match.homeScore : match.awayScore;
-      const scoreB = isTeamAHome ? match.awayScore : match.homeScore;
+      const scoreA = isTeamAHome ? Number(match.homeScore) : Number(match.awayScore);
+      const scoreB = isTeamAHome ? Number(match.awayScore) : Number(match.homeScore);
 
       teamAGoals += scoreA;
       teamBGoals += scoreB;
@@ -134,8 +130,8 @@ export class AnalyticsService {
 
     const matchHistory = matches.map((match) => {
       const isHome = match.homeTeamId === team.id;
-      const scored = isHome ? match.homeScore : match.awayScore;
-      const conceded = isHome ? match.awayScore : match.homeScore;
+      const scored = isHome ? Number(match.homeScore) : Number(match.awayScore);
+      const conceded = isHome ? Number(match.awayScore) : Number(match.homeScore);
 
       goalsScored += scored;
       goalsConceded += conceded;
@@ -194,9 +190,14 @@ export class AnalyticsService {
 
   // 3. GET /api/analytics/players/:id/career-stats -> Deep Dive Karir Pemain
   async getPlayerCareerStats(playerId: string) {
+    // 1. Fetch Player beserta relasi ke pivot teamPlayers & team
     const player = await this.playerRepository.findOne({
       where: { id: playerId },
-      relations: { team: true },
+      relations: {
+        teamPlayers: {
+          team: true,
+        },
+      },
     });
 
     if (!player) {
@@ -215,9 +216,36 @@ export class AnalyticsService {
 
     const matchesPlayed = finishedMatchIds.length;
 
+    // Kumpulkan daftar ID tim yang dibela oleh pemain ini
+    const playerTeamIds = (player.teamPlayers || []).map((tp) => tp.teamId);
+
+    // Ambil tim aktif utama (opsional untuk fallback response)
+    const activeTeamPlayer =
+      player.teamPlayers?.find((tp) => tp.isActive) || player.teamPlayers?.[0];
+
     if (matchesPlayed === 0) {
       return {
-        player,
+        player: {
+          id: player.id,
+          fullName: player.fullName,
+          nickname: player.nickname,
+          position: player.position,
+          dominantFoot: player.dominantFoot,
+          avatarUrl: player.avatarUrl,
+          teams:
+            player.teamPlayers?.map((tp) => ({
+              id: tp.team.id,
+              name: tp.team.name,
+              shortCode: tp.team.shortCode,
+              publicSlug: tp.team.publicSlug,
+              number: tp.number,
+              role: tp.role,
+              isActive: tp.isActive,
+            })) || [],
+          number: activeTeamPlayer?.number ?? null,
+          teamName: activeTeamPlayer?.team?.name ?? null,
+          teamSlug: activeTeamPlayer?.team?.publicSlug ?? null,
+        },
         stats: {
           matchesPlayed: 0,
           goals: 0,
@@ -229,7 +257,7 @@ export class AnalyticsService {
       };
     }
 
-    // HITUNG GOL
+    // 2. HITUNG GOL
     const goals = await this.eventRepository.count({
       where: {
         scorerPlayerId: playerId,
@@ -238,7 +266,7 @@ export class AnalyticsService {
       },
     });
 
-    // HITUNG ASSIST
+    // 3. HITUNG ASSIST
     const assists = await this.eventRepository.count({
       where: {
         assistPlayerId: playerId,
@@ -247,7 +275,7 @@ export class AnalyticsService {
       },
     });
 
-    // HITUNG KARTU KUNING
+    // 4. HITUNG KARTU KUNING
     const yellowCards = await this.eventRepository.count({
       where: {
         targetPlayerId: playerId,
@@ -257,7 +285,7 @@ export class AnalyticsService {
       },
     });
 
-    // HITUNG KARTU MERAH
+    // 5. HITUNG KARTU MERAH
     const redCards = await this.eventRepository.count({
       where: {
         targetPlayerId: playerId,
@@ -267,16 +295,20 @@ export class AnalyticsService {
       },
     });
 
-    // HITUNG CLEAN SHEETS (Jika tim pemain tidak kebobolan saat laga selesai)
+    // 6. HITUNG CLEAN SHEETS (Cek kebobolan berdasarkan tim pemain dalam laga tsb)
     const matches = await this.matchRepository.find({
       where: { id: In(finishedMatchIds) },
     });
 
     let cleanSheets = 0;
     for (const match of matches) {
-      const isHome = match.homeTeamId === player.teamId;
-      const goalsConceded = isHome ? match.awayScore : match.homeScore;
-      if (goalsConceded === 0) {
+      const isHome = playerTeamIds.includes(match.homeTeamId || '0');
+      // const isAway = playerTeamIds.includes(match.awayTeamId);
+      const isAway = Boolean(match.awayTeamId && playerTeamIds.includes(match.awayTeamId));
+
+      if (isHome && match.awayScore === 0) {
+        cleanSheets++;
+      } else if (isAway && match.homeScore === 0) {
         cleanSheets++;
       }
     }
@@ -286,10 +318,23 @@ export class AnalyticsService {
         id: player.id,
         fullName: player.fullName,
         nickname: player.nickname,
-        number: player.number,
         position: player.position,
-        teamName: player.team?.name,
-        teamSlug: player.team?.publicSlug,
+        dominantFoot: player.dominantFoot,
+        avatarUrl: player.avatarUrl,
+        teams:
+          player.teamPlayers?.map((tp) => ({
+            id: tp.team.id,
+            name: tp.team.name,
+            shortCode: tp.team.shortCode,
+            publicSlug: tp.team.publicSlug,
+            number: tp.number,
+            role: tp.role,
+            isActive: tp.isActive,
+          })) || [],
+        // Backward compatibility untuk single-team field
+        number: activeTeamPlayer?.number ?? null,
+        teamName: activeTeamPlayer?.team?.name ?? null,
+        teamSlug: activeTeamPlayer?.team?.publicSlug ?? null,
       },
       stats: {
         matchesPlayed,

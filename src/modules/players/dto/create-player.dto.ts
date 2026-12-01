@@ -10,7 +10,7 @@ import {
   Max,
   Length,
 } from 'class-validator';
-import { PlayerPosition } from '../../../common/enums/identity.enum.js';
+import { DominantFoot, PlayerPosition } from '../../../common/enums/identity.enum.js';
 
 export class CreatePlayerDto {
   @IsInt()
@@ -37,6 +37,10 @@ export class CreatePlayerDto {
   @IsOptional()
   @IsUrl({}, { message: 'URL avatar tidak valid' })
   avatarUrl?: string;
+
+  @IsString()
+  @IsOptional()
+  dominantFoot?: DominantFoot;
 
   @IsBoolean()
   @IsOptional()

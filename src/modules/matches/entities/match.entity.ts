@@ -14,6 +14,7 @@ import { Team } from '../../teams/entities/team.entity.js';
 import { GameMode, MatchStatus } from '../../../common/enums/identity.enum.js';
 import { MatchLineup } from './match-lineup.entity.js';
 import { MatchEvent } from './match-event.entity.js';
+import { Event } from '../../organizers/entities/event.entity.js';
 
 @Entity('matches')
 @Index(['mode', 'status', 'createdAt'])
@@ -26,13 +27,29 @@ export class Match {
   @Column({ type: 'enum', enum: GameMode, default: GameMode.SPARING })
   mode: GameMode;
 
-  @Column({ type: 'enum', enum: MatchStatus, default: MatchStatus.WAITING_ACCEPTANCE })
+  @Column({
+    type: 'enum',
+    enum: MatchStatus,
+    default: MatchStatus.DRAFT,
+  })
   status: MatchStatus;
 
-  @Column({ type: 'uuid' })
-  homeTeamId: string;
+  @Column({ name: 'match_number', type: 'int' })
+  matchNumber: number;
 
-  @Column({ type: 'uuid', nullable: true })
+  @Column({ name: 'round_number', type: 'int', default: 1 })
+  roundNumber: number;
+
+  @Column({ name: 'round_label', type: 'varchar', length: 60 })
+  roundLabel: string; // Contoh: "MATCHDAY 1", "PEREMPAT FINAL", "SEMIFINAL", "FINAL"
+
+  @Column({ name: 'kickoff_time', type: 'varchar', length: 20 })
+  kickoffTime: string; // Contoh: "19:00"
+
+  @Column({ name: 'home_team_id', type: 'uuid', nullable: true })
+  homeTeamId: string | null;
+
+  @Column({ name: 'away_team_id', type: 'uuid', nullable: true })
   awayTeamId: string | null;
 
   @Index()
@@ -54,28 +71,58 @@ export class Match {
   @Column({ type: 'varchar', length: 255, nullable: true })
   venueName: string | null;
 
+  @Column({ name: 'pitch_name', type: 'varchar', length: 60, default: 'Lapangan 1' })
+  pitchName: string;
+
+  @Column({ name: 'home_placeholder', type: 'varchar', length: 80, nullable: true })
+  homePlaceholder: string | null;
+
+  @Column({ name: 'away_placeholder', type: 'varchar', length: 80, nullable: true })
+  awayPlaceholder: string | null;
+
+  @Column({ type: 'int', nullable: true })
+  homePenaltyScore: number | null;
+
+  @Column({ type: 'int', nullable: true })
+  awayPenaltyScore: number | null;
+
   @Column({ type: 'varchar', length: 120, nullable: true })
   refereeName: string | null;
 
-  @Column({ type: 'int', default: 0 })
-  homeScore: number;
+  @Column({ name: 'home_score', type: 'int', default: 0 })
+  homeScore: number | null;
 
-  @Column({ type: 'int', default: 0 })
-  awayScore: number;
+  @Column({ name: 'away_score', type: 'int', default: 0 })
+  awayScore: number | null;
 
-  @CreateDateColumn()
+  @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 
-  @UpdateDateColumn()
+  @UpdateDateColumn({ name: 'updated_at' })
   updatedAt: Date;
+
+  @Column({ type: 'uuid', nullable: true })
+  eventId: string | null;
+
+  @Column({ type: 'boolean', default: false })
+  isVerifiedStats: boolean;
+
+  @Column({ type: 'varchar', length: 20, default: 'NOT_STARTED' })
+  currentPeriod: 'NOT_STARTED' | '1H' | 'HT' | '2H' | 'FT';
+
+  @Column({ type: 'timestamptz', nullable: true })
+  periodStartedAt: Date | null;
+
+  @Column({ type: 'int', default: 0 })
+  elapsedSecondsBeforePause: number;
 
   // Relations
   @ManyToOne(() => Team, (team) => team.homeMatches, { onDelete: 'RESTRICT' })
-  @JoinColumn({ name: 'homeTeamId' })
+  @JoinColumn({ name: 'home_team_id' })
   homeTeam: Relation<Team>;
 
   @ManyToOne(() => Team, (team) => team.awayMatches, { onDelete: 'RESTRICT' })
-  @JoinColumn({ name: 'awayTeamId' })
+  @JoinColumn({ name: 'away_team_id' })
   awayTeam: Relation<Team>;
 
   @OneToMany(() => MatchLineup, (lineup) => lineup.match)
@@ -83,4 +130,8 @@ export class Match {
 
   @OneToMany(() => MatchEvent, (event) => event.match)
   events: MatchEvent[];
+
+  @ManyToOne(() => Event, (event) => event.matches, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'eventId' })
+  event: Relation<Event>;
 }

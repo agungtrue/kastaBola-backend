@@ -6,9 +6,9 @@ import {
   ForbiddenException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, In } from 'typeorm';
-import { MatchesGateway } from './matches.gateway.js';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { Repository, In, DataSource } from 'typeorm';
+// import { MatchesGateway } from './matches.gateway.js';
 import { Match } from './entities/match.entity.js';
 import { Team } from '../teams/entities/team.entity.js';
 import { Player } from '../players/entities/player.entity.js';
@@ -19,16 +19,28 @@ import { UpdateMatchStatusDto } from './dto/update-match-status.dto.js';
 import { RecordMatchEventDto } from './dto/record-match-event.dto.js';
 import { AcceptSparingDto } from './dto/accept-sparing.dto.js';
 import { SubmitLineupDto } from './dto/submit-lineup.dto.js';
-import { GameMode, MatchStatus, MatchEventType, TeamSide } from '../../common/enums/identity.enum.js';
 import {
-  generateMatchPin,
-  generateRefereeToken,
-} from '../../common/utils/match-code.util.js';
+  GameMode,
+  MatchStatus,
+  MatchEventType,
+  TeamSide,
+  EventType,
+} from '../../common/enums/identity.enum.js';
+import { generateMatchPin, generateRefereeToken } from '../../common/utils/match-code.util.js';
 import { calculateEloUpdate } from '../../common/utils/elo.util.js';
+import { StandingsService } from '../organizers/standings.service.js';
+import { UpdateBasicScoreDto } from './dto/update-basic-score.dto.js';
+import { Event } from '../organizers/entities/event.entity.js';
+import {
+  EventRegistration,
+  RegistrationStatus,
+} from '../organizers/entities/event-registration.entity.js';
 
 @Injectable()
 export class MatchesService {
   constructor(
+    @InjectDataSource()
+    private readonly dataSource: DataSource,
     @InjectRepository(Match)
     private readonly matchRepository: Repository<Match>,
     @InjectRepository(Team)
@@ -38,8 +50,9 @@ export class MatchesService {
     @InjectRepository(MatchLineup)
     private readonly lineupRepository: Repository<MatchLineup>,
     @InjectRepository(MatchEvent)
-    private readonly eventRepository: Repository<MatchEvent>,
-    private readonly matchesGateway: MatchesGateway,
+    private readonly matchEventRepository: Repository<MatchEvent>,
+    private readonly standingsService: StandingsService,
+    // private readonly matchesGateway: MatchesGateway,
   ) {}
 
   async createMatch(dto: CreateMatchDto): Promise<Match> {
@@ -47,28 +60,22 @@ export class MatchesService {
       where: { id: dto.homeTeamId },
     });
     if (!homeTeam) {
-      throw new NotFoundException(
-        `Home Team dengan ID '${dto.homeTeamId}' tidak ditemukan`,
-      );
+      throw new NotFoundException(`Home Team dengan ID '${dto.homeTeamId}' tidak ditemukan`);
     }
 
     if (dto.awayTeamId) {
       if (dto.homeTeamId === dto.awayTeamId) {
-        throw new BadRequestException(
-          'Home Team dan Away Team tidak boleh sama',
-        );
+        throw new BadRequestException('Home Team dan Away Team tidak boleh sama');
       }
       const awayTeam = await this.teamRepository.findOne({
         where: { id: dto.awayTeamId },
       });
       if (!awayTeam) {
-        throw new NotFoundException(
-          `Away Team dengan ID '${dto.awayTeamId}' tidak ditemukan`,
-        );
+        throw new NotFoundException(`Away Team dengan ID '${dto.awayTeamId}' tidak ditemukan`);
       }
     }
 
-    let status = MatchStatus.WAITING_ACCEPTANCE;
+    let status = MatchStatus.DRAFT;
     let matchPin: string | null = null;
     let refereeToken: string | null = null;
 
@@ -101,54 +108,6 @@ export class MatchesService {
     return await this.matchRepository.save(match);
   }
 
-  async acceptSparing(
-    matchId: string,
-    dto: AcceptSparingDto,
-  ): Promise<Match> {
-    const match = await this.matchRepository.findOne({
-      where: { id: matchId },
-      relations: { homeTeam: true },
-    });
-
-    if (!match) {
-      throw new NotFoundException(
-        `Pertandingan dengan ID '${matchId}' tidak ditemukan`,
-      );
-    }
-
-    if (match.status !== MatchStatus.WAITING_ACCEPTANCE) {
-      throw new ConflictException(
-        'Pertandingan ini tidak lagi menerima tantangan Sparing',
-      );
-    }
-
-    if (match.homeTeamId === dto.awayTeamId) {
-      throw new BadRequestException('Tim tidak bisa bertanding melawan diri sendiri');
-    }
-
-    const awayTeam = await this.teamRepository.findOne({
-      where: { id: dto.awayTeamId },
-    });
-    if (!awayTeam) {
-      throw new NotFoundException(
-        `Away Team dengan ID '${dto.awayTeamId}' tidak ditemukan`,
-      );
-    }
-
-    // Verifikasi Keamanan PIN 6-Digit
-    if (match.matchPin !== dto.matchPin) {
-      throw new ForbiddenException('PIN Sparing yang Anda masukkan salah');
-    }
-
-    match.awayTeamId = dto.awayTeamId;
-    match.awayTeam = awayTeam;
-    match.status = MatchStatus.SCHEDULED;
-    match.refereeToken = generateRefereeToken();
-    match.matchPin = null;
-
-    return await this.matchRepository.save(match);
-  }
-
   async findOne(id: string): Promise<Match> {
     const match = await this.matchRepository.findOne({
       where: { id },
@@ -166,26 +125,19 @@ export class MatchesService {
     });
 
     if (!match) {
-      throw new NotFoundException(
-        `Pertandingan dengan ID '${id}' tidak ditemukan`,
-      );
+      throw new NotFoundException(`Pertandingan dengan ID '${id}' tidak ditemukan`);
     }
 
     return match;
   }
 
-  async submitLineup(
-    matchId: string,
-    dto: SubmitLineupDto,
-  ): Promise<MatchLineup[]> {
+  async submitLineup(matchId: string, dto: SubmitLineupDto): Promise<MatchLineup[]> {
     const match = await this.matchRepository.findOne({
       where: { id: matchId },
     });
 
     if (!match) {
-      throw new NotFoundException(
-        `Pertandingan dengan ID '${matchId}' tidak ditemukan`,
-      );
+      throw new NotFoundException(`Pertandingan dengan ID '${matchId}' tidak ditemukan`);
     }
 
     if (match.status === MatchStatus.FINISHED) {
@@ -196,26 +148,20 @@ export class MatchesService {
 
     // Validasi: Apakah teamId bagian dari Home atau Away team pertandingan ini?
     if (match.homeTeamId !== dto.teamId && match.awayTeamId !== dto.teamId) {
-      throw new ForbiddenException(
-        'Tim ini tidak terdaftar dalam pertandingan ini',
-      );
+      throw new ForbiddenException('Tim ini tidak terdaftar dalam pertandingan ini');
     }
 
     // Validasi 1: Cek duplikasi playerId dalam payload submission
     const playerIds = dto.players.map((p) => p.playerId);
     const uniquePlayerIds = new Set(playerIds);
     if (uniquePlayerIds.size !== playerIds.length) {
-      throw new BadRequestException(
-        'Terdapat duplikasi pemain dalam daftar lineup yang dikirim',
-      );
+      throw new BadRequestException('Terdapat duplikasi pemain dalam daftar lineup yang dikirim');
     }
 
     // Validasi 2: Harus ada TEPAT 1 kapten dalam lineup
     const captainCount = dto.players.filter((p) => p.isCaptain).length;
     if (captainCount !== 1) {
-      throw new BadRequestException(
-        'Lineup pertandingan harus memiliki TEPAT 1 kapten tim',
-      );
+      throw new BadRequestException('Lineup pertandingan harus memiliki TEPAT 1 kapten tim');
     }
 
     // Validasi 3: Verifikasi keberadaan pemain & keanggotaan tim di database
@@ -223,24 +169,26 @@ export class MatchesService {
       where: { id: In(playerIds) },
     });
 
-    if (dbPlayers.length !== playerIds.length) {
-      throw new NotFoundException(
-        'Satu atau lebih pemain dalam lineup tidak ditemukan di sistem',
-      );
-    }
+    // check on team players first
 
-    for (const player of dbPlayers) {
-      if (player.teamId !== dto.teamId) {
-        throw new BadRequestException(
-          `Pemain ${player.fullName} (#${player.number}) bukan bagian dari tim ini`,
-        );
-      }
-      if (!player.isActive) {
-        throw new BadRequestException(
-          `Pemain ${player.fullName} (#${player.number}) berstatus non-aktif`,
-        );
-      }
-    }
+    // if (dbPlayers.length !== playerIds.length) {
+    //   throw new NotFoundException(
+    //     'Satu atau lebih pemain dalam lineup tidak ditemukan di sistem',
+    //   );
+    // }
+
+    // for (const player of dbPlayers) {
+    //   if (player.teamId !== dto.teamId) {
+    //     throw new BadRequestException(
+    //       `Pemain ${player.fullName} (#${player.number}) bukan bagian dari tim ini`,
+    //     );
+    //   }
+    //   if (!player.isActive) {
+    //     throw new BadRequestException(
+    //       `Pemain ${player.fullName} (#${player.number}) berstatus non-aktif`,
+    //     );
+    //   }
+    // }
 
     // Replace Strategy: Hapus lineup lama tim ini untuk pertandingan ini (jika re-submit)
     await this.lineupRepository.delete({
@@ -272,9 +220,7 @@ export class MatchesService {
     });
 
     if (!match) {
-      throw new NotFoundException(
-        `Pertandingan dengan ID '${matchId}' tidak ditemukan`,
-      );
+      throw new NotFoundException(`Pertandingan dengan ID '${matchId}' tidak ditemukan`);
     }
 
     const lineups = await this.lineupRepository.find({
@@ -300,10 +246,7 @@ export class MatchesService {
     };
   }
 
-  async updateMatchStatus(
-    id: string,
-    dto: UpdateMatchStatusDto,
-  ): Promise<Match> {
+  async updateMatchStatus(id: string, dto: UpdateMatchStatusDto): Promise<Match> {
     const match = await this.matchRepository.findOne({
       where: { id },
       relations: { homeTeam: true, awayTeam: true },
@@ -331,8 +274,8 @@ export class MatchesService {
       const { newHomeElo, newAwayElo } = calculateEloUpdate(
         match.homeTeam.eloRating,
         match.awayTeam.eloRating,
-        match.homeScore,
-        match.awayScore,
+        Number(match.homeScore),
+        Number(match.awayScore),
       );
 
       match.homeTeam.eloRating = newHomeElo;
@@ -343,16 +286,13 @@ export class MatchesService {
 
     const updatedMatch = await this.matchRepository.save(match);
 
-    this.matchesGateway.broadcastStatusChange(id, { status: updatedMatch.status });
+    // this.matchesGateway.broadcastStatusChange(id, { status: updatedMatch.status });
 
     return updatedMatch;
   }
 
   // 2. POST /api/matches/:id/events -> Record Event (Gol / Kartu)
-  async recordMatchEvent(
-    matchId: string,
-    dto: RecordMatchEventDto,
-  ): Promise<MatchEvent> {
+  async recordMatchEvent(matchId: string, dto: RecordMatchEventDto): Promise<MatchEvent> {
     const match = await this.matchRepository.findOne({
       where: { id: matchId },
     });
@@ -370,7 +310,7 @@ export class MatchesService {
       throw new BadRequestException('Event hanya dapat dicatat saat pertandingan berstatus LIVE');
     }
 
-    const event = this.eventRepository.create({
+    const event = this.matchEventRepository.create({
       matchId,
       teamSide: dto.teamSide,
       minute: dto.minute,
@@ -381,31 +321,27 @@ export class MatchesService {
       targetPlayerId: dto.targetPlayerId || null,
     });
 
-    const savedEvent = await this.eventRepository.save(event);
+    const savedEvent = await this.matchEventRepository.save(event);
 
     if (dto.type === MatchEventType.GOAL) {
-      if (dto.teamSide === TeamSide.HOME) {
-        match.homeScore += 1;
-      } else {
-        match.awayScore += 1;
-      }
+      // if (dto.teamSide === TeamSide.HOME) {
+      //   match.homeScore += 1;
+      // } else {
+      //   match.awayScore += 1;
+      // }
       await this.matchRepository.save(match);
     }
 
-    this.matchesGateway.broadcastEventLogged(matchId, savedEvent);
-    this.matchesGateway.broadcastScoreUpdate(matchId, {
-      homeScore: match.homeScore,
-      awayScore: match.awayScore,
-    });
+    // this.matchesGateway.broadcastEventLogged(matchId, savedEvent);
+    // this.matchesGateway.broadcastScoreUpdate(matchId, {
+    //   homeScore: match.homeScore,
+    //   awayScore: match.awayScore,
+    // });
 
     return savedEvent;
   }
 
-  async deleteMatchEvent(
-    matchId: string,
-    eventId: string,
-    refereeToken: string,
-  ) {
+  async deleteMatchEvent(matchId: string, eventId: string, refereeToken: string) {
     const match = await this.matchRepository.findOne({
       where: { id: matchId },
     });
@@ -418,7 +354,7 @@ export class MatchesService {
       throw new UnauthorizedException('Token Wasit tidak valid');
     }
 
-    const event = await this.eventRepository.findOne({
+    const event = await this.matchEventRepository.findOne({
       where: { id: eventId, matchId },
     });
 
@@ -429,19 +365,14 @@ export class MatchesService {
     // Koreksi Skor jika Event yang dihapus adalah GOAL
     if (event.type === MatchEventType.GOAL) {
       if (event.teamSide === TeamSide.HOME) {
-        match.homeScore = Math.max(0, match.homeScore - 1);
+        match.homeScore = Math.max(0, Number(match.homeScore) - 1);
       } else {
-        match.awayScore = Math.max(0, match.awayScore - 1);
+        match.awayScore = Math.max(0, Number(match.awayScore) - 1);
       }
       await this.matchRepository.save(match);
     }
 
-    await this.eventRepository.remove(event);
-
-    this.matchesGateway.broadcastScoreUpdate(matchId, {
-      homeScore: match.homeScore,
-      awayScore: match.awayScore,
-    });
+    await this.matchEventRepository.remove(event);
 
     return { message: 'Event berhasil dibatalkan dan skor disesuaikan' };
   }
@@ -492,19 +423,79 @@ export class MatchesService {
     };
   }
 
-  async getOpenSparingFeed() {
-    return await this.matchRepository.find({
-      where: {
-        mode: GameMode.SPARING,
-        status: MatchStatus.WAITING_ACCEPTANCE,
-      },
-      relations: {
-        homeTeam: true,
-      },
-      order: {
-        createdAt: 'DESC',
-      },
+  async updateBasicScore(matchId: string, customerId: string, dto: UpdateBasicScoreDto) {
+    return this.dataSource.transaction(async (manager) => {
+      // 1. Kunci baris Match murni tanpa LEFT JOIN agar PostgreSQL FOR UPDATE valid
+      const match = await manager.findOne(Match, {
+        where: { id: matchId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!match || !match.eventId) {
+        throw new NotFoundException('Pertandingan tidak ditemukan.');
+      }
+
+      const event = await manager.findOne(Event, {
+        where: { id: match.eventId },
+      });
+
+      if (!event) {
+        throw new NotFoundException('Event pertandingan tidak ditemukan.');
+      }
+
+      const isSparing = event.eventType === EventType.SPARING;
+
+      // 2. Guard Akses: Pembuat event / Kapten salah satu tim yang bertanding
+      const isCreator = event.createdById === customerId;
+      const isTeamParticipant = await manager.exists(EventRegistration, {
+        where: {
+          eventId: event.id,
+          registeredById: customerId,
+          status: RegistrationStatus.CONFIRMED,
+        },
+      });
+
+      if (!isCreator && !isTeamParticipant) {
+        throw new ForbiddenException(
+          'Hanya pembuat laga atau kapten tim peserta yang dapat memperbarui skor.',
+        );
+      }
+
+      // 3. Guard Monetisasi:
+      // - SPARING 1v1: Score-Only GRATIS selamanya (tanpa cek kuota Pro)
+      // - Turnamen / FEO / Open List (>= 3 tim): Wajib isPremiumUnlocked === true
+      if (!isSparing && !event.isPremiumUnlocked) {
+        throw new ForbiddenException({
+          code: 'SUBSCRIPTION_REQUIRED',
+          message:
+            'Input skor turnamen/event membutuhkan paket Event Pro. Silakan aktifkan paket terlebih dahulu.',
+        });
+      }
+
+      if (!match.homeTeamId || !match.awayTeamId) {
+        throw new BadRequestException(
+          'Kedua tim harus terisi sebelum menyimpan skor pertandingan.',
+        );
+      }
+
+      // 4. Simpan HANYA skor akhir (tanpa MatchEvent individu)
+      match.homeScore = dto.homeScore;
+      match.awayScore = dto.awayScore;
+      match.isVerifiedStats = false; // Penanda lencana BASIC SCORE (Unranked)
+      match.status = dto.finalize ? MatchStatus.FINISHED : MatchStatus.LIVE;
+
+      const savedMatch = await manager.save(Match, match);
+
+      // 5. Sinkronkan status induk Event (PUBLISHED -> LIVE -> COMPLETED)
+      await this.standingsService.syncParentEventStatus(event.id, savedMatch.status, manager);
+
+      return {
+        id: savedMatch.id,
+        homeScore: savedMatch.homeScore,
+        awayScore: savedMatch.awayScore,
+        status: savedMatch.status,
+        isVerifiedStats: savedMatch.isVerifiedStats,
+      };
     });
   }
-  
 }

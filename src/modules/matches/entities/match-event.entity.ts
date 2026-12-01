@@ -22,6 +22,7 @@ import {
 @Index(['matchId', 'minute'])
 @Index(['scorerPlayerId', 'type'])
 @Index(['assistPlayerId', 'type'])
+@Index(['targetPlayerId', 'type'])
 export class MatchEvent {
   @PrimaryGeneratedColumn('uuid')
   id: string;

@@ -4,11 +4,14 @@ import {
   ArgumentsHost,
   HttpException,
   HttpStatus,
+  Logger,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 
 @Catch()
 export class HttpExceptionFilter implements ExceptionFilter {
+  private readonly logger = new Logger(HttpExceptionFilter.name);
+
   catch(exception: unknown, host: ArgumentsHost) {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
@@ -41,6 +44,24 @@ export class HttpExceptionFilter implements ExceptionFilter {
         message = resObj['message'] || message;
         errors = resObj['errors'] || null;
       }
+    }
+
+    if (status === HttpStatus.INTERNAL_SERVER_ERROR) {
+      if (exception instanceof Error) {
+        this.logger.error(
+          `[500] ${request.method} ${request.url} - ${exception.message}`,
+          exception.stack,
+        );
+      } else {
+        this.logger.error(
+          `[500] ${request.method} ${request.url} - Unknown Exception`,
+          JSON.stringify(exception),
+        );
+      }
+    } else {
+      this.logger.warn(
+        `[${status}] ${request.method} ${request.url} - ${message}`,
+      );
     }
 
     response.status(status).json({

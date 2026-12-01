@@ -14,7 +14,7 @@ export class CreateTeamDto {
 
   @IsString()
   @IsNotEmpty()
-  @Length(2, 10)
+  @Length(3, 10)
   shortCode: string;
 
   @IsString()
@@ -29,8 +29,5 @@ export class CreateTeamDto {
 
   @IsString()
   @IsOptional()
-  @Matches(/^08[0-9]{8,11}$/, {
-    message: 'Nomor telepon kapten harus berupa nomor Indonesia yang valid (contoh: 081234567890)',
-  })
   captainPhone?: string;
 }

@@ -1,0 +1,38 @@
+# Dependencies & build output
+node_modules
+dist
+coverage
+.nyc_output
+
+# Environment & certificates (Wajib dikecualikan agar tidak masuk layer image)
+.env
+.env.*
+*.crt
+*.pem
+*.key
+
+# Git & CI/CD
+.git
+.gitignore
+.github
+
+# IDE & OS
+.vscode
+.idea
+.DS_Store
+Thumbs.db
+
+# Logs & temp
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.eslintcache
+*.tsbuildinfo
+
+# Docs & Docker files
+README.md
+Dockerfile
+docker-compose*.yml
+.dockerignore

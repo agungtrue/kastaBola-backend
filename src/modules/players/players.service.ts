@@ -2,70 +2,551 @@ import {
   Injectable,
   NotFoundException,
   ConflictException,
+  BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { Player } from './entities/player.entity.js';
 import { Team } from '../teams/entities/team.entity.js';
 import { CreatePlayerDto } from './dto/create-player.dto.js';
+import { Customer } from '../customers/entities/customer.entity.js';
+import { AddPlayerDto } from './dto/add-player.dto.js';
+import {
+  PlayerPosition,
+  TeamPlayerRole,
+  DominantFoot,
+  MatchStatus,
+  EventStatus,
+  MatchEventType,
+  TeamSide,
+} from '../../common/enums/identity.enum.js';
+import { TeamPlayer } from './entities/team_players.entity.js';
+import { UpdatePlayerDto } from './dto/update-player.dto.js';
+import { Match } from '../matches/entities/match.entity.js';
+import { MatchLineup } from '../matches/entities/match-lineup.entity.js';
+import { MatchEvent } from '../matches/entities/match-event.entity.js';
+import { StorageService } from '../../storage/storage.service.js';
 
 @Injectable()
 export class PlayersService {
   constructor(
+    @InjectDataSource()
+    private readonly dataSource: DataSource,
     @InjectRepository(Player)
     private readonly playerRepository: Repository<Player>,
+    @InjectRepository(TeamPlayer)
+    private readonly teamPlayerRepository: Repository<TeamPlayer>,
     @InjectRepository(Team)
     private readonly teamRepository: Repository<Team>,
+    @InjectRepository(Customer)
+    private readonly customerRepository: Repository<Customer>,
+    @InjectRepository(Match)
+    private readonly matchRepository: Repository<Match>,
+    @InjectRepository(MatchLineup)
+    private readonly lineupRepository: Repository<MatchLineup>,
+    @InjectRepository(MatchEvent)
+    private readonly matchEventRepository: Repository<MatchEvent>,
+    private readonly storageService: StorageService,
   ) {}
 
-  // 3. POST /api/teams/:id/players -> Tambah pemain baru ke Roster Tim
-  async createPlayer(teamId: string, dto: CreatePlayerDto): Promise<Player> {
+  async createPlayer(teamId: string, dto: CreatePlayerDto): Promise<TeamPlayer> {
+    // 1. Cek keberadaan tim
     const team = await this.teamRepository.findOne({ where: { id: teamId } });
     if (!team) {
       throw new NotFoundException(`Tim dengan ID '${teamId}' tidak ditemukan`);
     }
 
-    // Validasi nomor punggung ganda dalam satu tim
-    const existingJerseyNumber = await this.playerRepository.findOne({
-      where: { teamId, number: dto.number, isActive: true },
-    });
+    // 2. Validasi nomor punggung ganda dalam satu tim via team_players
+    if (dto.number) {
+      const existingJerseyNumber = await this.teamPlayerRepository.findOne({
+        where: { teamId, number: dto.number, isActive: true },
+        relations: { player: true },
+      });
 
-    if (existingJerseyNumber) {
-      throw new ConflictException(
-        `Nomor punggung #${dto.number} sudah digunakan oleh ${existingJerseyNumber.fullName} di tim ini`,
-      );
+      if (existingJerseyNumber) {
+        throw new ConflictException(
+          `Nomor punggung #${dto.number} sudah digunakan oleh ${existingJerseyNumber.player?.fullName || 'pemain lain'} di tim ini`,
+        );
+      }
     }
 
-    // Jika ditandai sebagai kapten baru, hapus status kapten pemain lama
+    // 3. Jika ditandai sebagai kapten baru, ubah role kapten lama menjadi PLAYER
     if (dto.isCaptain) {
-      await this.playerRepository.update(
-        { teamId, isCaptain: true },
-        { isCaptain: false },
+      await this.teamPlayerRepository.update(
+        { teamId, role: TeamPlayerRole.CAPTAIN },
+        { role: TeamPlayerRole.PLAYER },
       );
     }
 
-    const player = this.playerRepository.create({
-      ...dto,
+    // 4. Buat profil Player global baru
+    const player = await this.playerRepository.save(
+      this.playerRepository.create({
+        fullName: dto.fullName,
+        nickname: dto.nickname || dto.fullName.split(' ')[0],
+        position: dto.position || PlayerPosition.MF,
+        dominantFoot: dto.dominantFoot || DominantFoot.RIGHT,
+        avatarUrl: dto.avatarUrl,
+      }),
+    );
+
+    // 5. Buat dan simpan entitas keanggotaan roster di team_players
+    const teamPlayer = this.teamPlayerRepository.create({
       teamId,
-      nickname: dto.nickname || dto.fullName.split(' ')[0],
+      playerId: player.id,
+      number: dto.number,
+      role: dto.isCaptain ? TeamPlayerRole.CAPTAIN : TeamPlayerRole.PLAYER,
+      isActive: true,
     });
 
-    return await this.playerRepository.save(player);
+    const savedTeamPlayer = await this.teamPlayerRepository.save(teamPlayer);
+
+    // Lampirkan object player agar return payload berisi informasi lengkap pemain
+    savedTeamPlayer.player = player;
+    return savedTeamPlayer;
   }
 
-  // 4. PATCH /api/players/:id/toggle-status -> Nonaktifkan/aktifkan pemain
-  async togglePlayerStatus(playerId: string): Promise<Player> {
-    const player = await this.playerRepository.findOne({
-      where: { id: playerId },
+  async addPlayerToTeam(teamId: string, dto: AddPlayerDto) {
+    // 1. Cari akun Customer berdasarkan email / WhatsApp
+    const customer = await this.customerRepository.findOne({
+      where: [{ email: dto.identifier }, { phone: dto.identifier }],
+    });
+
+    if (!customer) {
+      throw new NotFoundException(
+        'Akun pemain tidak ditemukan. Pastikan pemain sudah mendaftar di Kastabola.',
+      );
+    }
+
+    // 2. Pastikan Customer memiliki profil Player (Global Athlete Profile)
+    let player = await this.playerRepository.findOne({
+      where: { customerId: customer.id },
     });
 
     if (!player) {
-      throw new NotFoundException(
-        `Pemain dengan ID '${playerId}' tidak ditemukan`,
+      player = await this.playerRepository.save(
+        this.playerRepository.create({
+          customerId: customer.id,
+          fullName: customer.fullName,
+          nickname: customer.nickname || customer.fullName.split(' ')[0],
+          position: dto.position || customer.preferredPosition || PlayerPosition.MF,
+          avatarUrl: customer.avatarUrl,
+        }),
       );
     }
 
-    player.isActive = !player.isActive;
-    return await this.playerRepository.save(player);
+    // 3. Cek batas maksimal (3 tim aktif) untuk pemain ini di team_players
+    const activeTeamsCount = await this.teamPlayerRepository.count({
+      where: { playerId: player.id, isActive: true },
+    });
+
+    console.log({ activeTeamsCount });
+
+    if (activeTeamsCount >= 3) {
+      throw new BadRequestException('Pemain ini sudah terdaftar di batas maksimal (3 tim aktif).');
+    }
+
+    // 4. Cek apakah pemain sudah terdaftar di tim ini
+    const existingInTeam = await this.teamPlayerRepository.findOne({
+      where: { teamId, playerId: player.id },
+    });
+
+    if (existingInTeam) {
+      throw new ConflictException('Pemain sudah terdaftar di tim ini.');
+    }
+
+    // 5. Validasi nomor punggung agar tidak bentrok dengan pemain aktif lain di tim yang sama
+    if (dto.jerseyNumber) {
+      const numberExist = await this.teamPlayerRepository.findOne({
+        where: { teamId, number: dto.jerseyNumber, isActive: true },
+      });
+
+      if (numberExist) {
+        throw new ConflictException(
+          `Nomor punggung #${dto.jerseyNumber} sudah digunakan oleh pemain lain di tim ini.`,
+        );
+      }
+    }
+
+    // 6. Jika pendaftaran baru menunjuk Kapten, ubah role kapten lama menjadi PLAYER
+    if (dto.isCaptain) {
+      await this.teamPlayerRepository.update(
+        { teamId, role: TeamPlayerRole.CAPTAIN },
+        { role: TeamPlayerRole.PLAYER },
+      );
+    }
+
+    // 7. Simpan keanggotaan baru ke tabel team_players
+    const newTeamPlayer = this.teamPlayerRepository.create({
+      teamId,
+      playerId: player.id,
+      number: dto.jerseyNumber,
+      role: dto.isCaptain ? TeamPlayerRole.CAPTAIN : TeamPlayerRole.PLAYER,
+      isActive: true,
+    });
+
+    return await this.teamPlayerRepository.save(newTeamPlayer);
+  }
+
+  async searchCustomerForInvite(identifier: string) {
+    const customer = await this.customerRepository.findOne({
+      where: [{ email: identifier }, { phone: identifier }],
+      select: {
+        id: true,
+        email: true,
+        phone: true,
+        fullName: true,
+        nickname: true,
+        avatarUrl: true,
+        preferredPosition: true,
+        isActive: true,
+      },
+    });
+
+    if (!customer || !customer.isActive) {
+      throw new NotFoundException('Akun pemain tidak ditemukan atau status tidak aktif.');
+    }
+
+    // 1. Cari profil Player global milik Customer
+    const player = await this.playerRepository.findOne({
+      where: { customerId: customer.id },
+      select: { id: true },
+    });
+
+    // 2. Hitung jumlah tim aktif yang sedang diikuti via team_players
+    const activeTeamsCount = player
+      ? await this.teamPlayerRepository.count({
+          where: { playerId: player.id, isActive: true },
+        })
+      : 0;
+
+    return {
+      id: customer.id,
+      fullName: customer.fullName,
+      nickname: customer.nickname,
+      email: customer.email,
+      phone: customer.phone,
+      avatarUrl: customer.avatarUrl,
+      preferredPosition: customer.preferredPosition,
+      activeTeamsCount,
+      canJoinTeam: activeTeamsCount < 3, // Validasi Max 3 Tim
+    };
+  }
+
+  async getPlayerProfileByIdentifier(identifier: string) {
+    const clean = (identifier || '').trim();
+    if (!clean) {
+      throw new NotFoundException('Profil pemain tidak ditemukan.');
+    }
+
+    const isUuid =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(clean);
+
+    const player = await this.playerRepository.findOne({
+      where: isUuid ? [{ id: clean }, { nickname: clean }] : [{ nickname: clean }],
+      relations: {
+        teamPlayers: {
+          team: true,
+        },
+        customer: true
+      },
+    });
+
+    if (!player) {
+      throw new NotFoundException(`Pemain '${clean}' tidak ditemukan.`);
+    }
+
+    console.log({ player })
+
+    const activeMembership = (player.teamPlayers ?? []).find((tp) => tp.isActive);
+
+    // Ambil pertandingan yang sudah FINISHED pada event yang sudah COMPLETED
+    // di mana pemain tercatat di lineup atau terlibat di match_events
+    const finishedMatches = await this.matchRepository
+      .createQueryBuilder('match')
+      .leftJoinAndSelect('match.homeTeam', 'homeTeam')
+      .leftJoinAndSelect('match.awayTeam', 'awayTeam')
+      .leftJoinAndSelect('match.event', 'event')
+      .leftJoinAndSelect('match.events', 'events')
+      .leftJoinAndSelect('match.lineups', 'lineups')
+      .where('match.status = :finishedStatus', {
+        finishedStatus: MatchStatus.FINISHED,
+      })
+      .andWhere('event.status = :completedStatus', {
+        completedStatus: EventStatus.COMPLETED,
+      })
+      .andWhere(
+        `(
+          lineups.playerId = :playerId
+          OR events.scorerPlayerId = :playerId
+          OR events.assistPlayerId = :playerId
+          OR events.targetPlayerId = :playerId
+        )`,
+        { playerId: player.id },
+      )
+      .orderBy('match.createdAt', 'DESC')
+      .getMany();
+
+    let totalGoals = 0;
+    let totalAssists = 0;
+    let totalSaves = 0;
+    let totalBlocks = 0;
+    let wins = 0;
+
+    const matchHistory = finishedMatches.map((m) => {
+      const matchEvents = m.events ?? [];
+      const playerLineup = (m.lineups ?? []).find((l) => l.playerId === player.id);
+
+      // Tentukan sisi tim pemain (HOME / AWAY) dari lineup atau event yang melibatkan pemain
+      let playerSide: TeamSide | null = null;
+      if (playerLineup) {
+        playerSide =
+          playerLineup.teamId === m.homeTeamId
+            ? TeamSide.HOME
+            : playerLineup.teamId === m.awayTeamId
+              ? TeamSide.AWAY
+              : null;
+      } else {
+        const involvedEv = matchEvents.find(
+          (ev) =>
+            ev.scorerPlayerId === player.id ||
+            ev.assistPlayerId === player.id ||
+            ev.targetPlayerId === player.id,
+        );
+        playerSide = involvedEv?.teamSide ?? null;
+      }
+
+      const goalsInMatch = matchEvents.filter(
+        (ev) => ev.type === MatchEventType.GOAL && ev.scorerPlayerId === player.id,
+      ).length;
+
+      const assistsInMatch = matchEvents.filter(
+        (ev) => ev.type === MatchEventType.GOAL && ev.assistPlayerId === player.id,
+      ).length;
+
+      const savesInMatch = matchEvents.filter(
+        (ev) => ev.type === MatchEventType.SAVE && ev.targetPlayerId === player.id,
+      ).length;
+
+      const blocksInMatch = matchEvents.filter(
+        (ev) => ev.type === MatchEventType.BLOCK && ev.targetPlayerId === player.id,
+      ).length;
+
+      totalGoals += goalsInMatch;
+      totalAssists += assistsInMatch;
+      totalSaves += savesInMatch;
+      totalBlocks += blocksInMatch;
+
+      const homeScore = m.homeScore ?? 0;
+      const awayScore = m.awayScore ?? 0;
+
+      let result: 'WIN' | 'DRAW' | 'LOSS' | null = null;
+      if (playerSide === TeamSide.HOME) {
+        result = homeScore > awayScore ? 'WIN' : homeScore < awayScore ? 'LOSS' : 'DRAW';
+      } else if (playerSide === TeamSide.AWAY) {
+        result = awayScore > homeScore ? 'WIN' : awayScore < homeScore ? 'LOSS' : 'DRAW';
+      }
+
+      if (result === 'WIN') {
+        wins += 1;
+      }
+
+      return {
+        id: m.id,
+        date: m.createdAt ? new Date(m.createdAt).toISOString() : null,
+        mode: m.mode,
+        roundLabel: m.roundLabel,
+        eventId: m.event?.id ?? m.eventId ?? null,
+        eventTitle: m.event?.title ?? null,
+        eventSlug: m.event?.slug ?? null,
+        homeTeamName: m.homeTeam?.name ?? m.homePlaceholder ?? 'HOME',
+        homeTeamSlug: m.homeTeam?.publicSlug ?? null,
+        homeTeamLogo: m.homeTeam?.logoUrl ?? null,
+        awayTeamName: m.awayTeam?.name ?? m.awayPlaceholder ?? 'AWAY',
+        awayTeamSlug: m.awayTeam?.publicSlug ?? null,
+        awayTeamLogo: m.awayTeam?.logoUrl ?? null,
+        homeScore,
+        awayScore,
+        result,
+        goals: goalsInMatch,
+        assists: assistsInMatch,
+        saves: savesInMatch,
+        blocks: blocksInMatch,
+      };
+    });
+
+    const totalMatches = matchHistory.length;
+    const winRate = totalMatches > 0 ? Number(((wins / totalMatches) * 100).toFixed(1)) : null;
+
+    return {
+      id: player.id,
+      customerId: player.customerId ?? null,
+      fullName: player.fullName,
+      nickname: player.nickname,
+      position: player.position,
+      dominantFoot: player.dominantFoot,
+      avatarUrl: player.avatarUrl ?? null,
+      bannerUrl: player.bannerUrl ?? null,
+      isVerified: player.customer?.isVerified,
+      city: player.city ?? null,
+      bio: player.bio ?? null,
+      socialMedia: player.socialMedia ?? null,
+      jerseyNumber: activeMembership?.number ?? null,
+      team: activeMembership?.team
+        ? {
+            id: activeMembership.team.id,
+            name: activeMembership.team.name,
+            slug: activeMembership.team.publicSlug,
+            logoUrl: activeMembership.team.logoUrl ?? null,
+          }
+        : null,
+      stats: {
+        totalMatches,
+        goals: totalGoals,
+        assists: totalAssists,
+        saves: totalSaves,
+        blocks: totalBlocks,
+        winRate,
+      },
+      matchHistory,
+    };
+  }
+
+  async updatePlayerProfile(
+    playerId: string,
+    userId: string,
+    dto: UpdatePlayerDto,
+  ) {
+    let oldAvatarUrl: string | null = null;
+    let oldBannerUrl: string | null = null;
+
+    const savedPlayer = await this.dataSource.transaction(async (manager) => {
+      const playerRepo = manager.getRepository(Player);
+
+      const player = await playerRepo.findOne({
+        where: { id: playerId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!player) {
+        throw new NotFoundException('Profil pemain tidak ditemukan.');
+      }
+
+      if (!player.customerId || player.customerId !== userId) {
+        throw new ForbiddenException({
+          code: 'FORBIDDEN_NOT_PLAYER_OWNER',
+          message: 'Kamu tidak memiliki hak akses mengubah profil pemain ini.',
+        });
+      }
+
+      // Simpan referensi URL lama sebelum diubah untuk cleanup setelah transaksi sukses
+      oldAvatarUrl = player.avatarUrl ?? null;
+      oldBannerUrl = player.bannerUrl ?? null;
+
+      if (dto.nickname !== undefined) {
+        const normalizedNickname = dto.nickname.trim().replace(/^@+/, '');
+
+        if (!normalizedNickname) {
+          throw new BadRequestException('Nickname tidak boleh kosong.');
+        }
+
+        // Cek format URL-safe agar aman dipakai di /p/:nickname
+        if (!/^[a-zA-Z0-9._-]+$/.test(normalizedNickname)) {
+          throw new BadRequestException(
+            'Nickname hanya boleh berisi huruf, angka, titik (.), garis bawah (_), atau strip (-).',
+          );
+        }
+
+        // Cek apakah nickname sudah dipakai pemain lain (case-insensitive)
+        const existingNickname = await playerRepo
+          .createQueryBuilder('p')
+          .where('LOWER(p.nickname) = LOWER(:nickname)', {
+            nickname: normalizedNickname,
+          })
+          .andWhere('p.id != :playerId', { playerId: player.id })
+          .getOne();
+
+        if (existingNickname) {
+          throw new ConflictException({
+            code: 'NICKNAME_ALREADY_TAKEN',
+            message: `Nickname "${normalizedNickname}" sudah digunakan pemain lain.`,
+          });
+        }
+
+        player.nickname = normalizedNickname;
+      }
+
+      if (dto.fullName !== undefined) player.fullName = dto.fullName.trim();
+      if (dto.position !== undefined) player.position = dto.position;
+      if (dto.dominantFoot !== undefined) player.dominantFoot = dto.dominantFoot;
+      if (dto.avatarUrl !== undefined) player.avatarUrl = dto.avatarUrl ?? null;
+      if (dto.bannerUrl !== undefined) player.bannerUrl = dto.bannerUrl ?? null;
+      if (dto.city !== undefined) player.city = dto.city ? dto.city.trim() : null;
+      if (dto.bio !== undefined) player.bio = dto.bio ? dto.bio.trim() : null;
+
+      if (dto.socialMedia !== undefined) {
+        player.socialMedia = dto.socialMedia
+          ? {
+              instagram: dto.socialMedia.instagram
+                ? dto.socialMedia.instagram.replace(/^@+/, '').trim()
+                : null,
+              tiktok: dto.socialMedia.tiktok
+                ? dto.socialMedia.tiktok.replace(/^@+/, '').trim()
+                : null,
+            }
+          : null;
+      }
+
+      // Sinkronkan perubahan identitas utama ke tabel customers (single source of truth dari players)
+      if (player.customerId) {
+        const customerUpdates: Partial<Customer> = {};
+        if (dto.nickname !== undefined && player.nickname) {
+          customerUpdates.nickname = player.nickname;
+        }
+        if (dto.fullName !== undefined) {
+          customerUpdates.fullName = player.fullName;
+        }
+        if (dto.avatarUrl !== undefined) {
+          customerUpdates.avatarUrl = player.avatarUrl;
+        }
+
+        if (Object.keys(customerUpdates).length > 0) {
+          await manager.update(Customer, player.customerId, customerUpdates);
+        }
+      }
+
+      try {
+        return await playerRepo.save(player);
+      } catch (err: any) {
+        // Fallback jika terjadi race condition pada unique index database (Postgres code 23505)
+        if (err?.code === '23505') {
+          throw new ConflictException({
+            code: 'NICKNAME_ALREADY_TAKEN',
+            message: `Nickname "${player.nickname}" sudah digunakan pemain lain.`,
+          });
+        }
+        throw err;
+      }
+    });
+
+    // Hapus file lama dari DO Spaces di luar transaksi setelah commit berhasil
+    // (deleteByUrl otomatis mengabaikan URL eksternal seperti foto profil Google)
+    if (
+      dto.avatarUrl !== undefined &&
+      oldAvatarUrl &&
+      oldAvatarUrl !== savedPlayer.avatarUrl
+    ) {
+      this.storageService.deleteByUrl(oldAvatarUrl).catch(() => {});
+    }
+
+    if (
+      dto.bannerUrl !== undefined &&
+      oldBannerUrl &&
+      oldBannerUrl !== savedPlayer.bannerUrl
+    ) {
+      this.storageService.deleteByUrl(oldBannerUrl).catch(() => {});
+    }
+
+    return savedPlayer;
   }
 }

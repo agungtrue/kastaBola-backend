@@ -1,4 +1,4 @@
-import { Entity, Column, ManyToOne, JoinColumn, Index, Relation } from 'typeorm';
+import { Entity, Column, ManyToOne, OneToMany, JoinColumn, Index, Relation } from 'typeorm';
 import { BaseEntity } from '../../../common/entities/base.entity.js';
 import {
   CustomerRole,
@@ -7,10 +7,17 @@ import {
   DominantFoot,
 } from '../../../common/enums/identity.enum.js';
 import { Team } from '../../teams/entities/team.entity.js';
+import { Player } from '../../players/entities/player.entity.js';
+import { SubscriptionInvoice } from '../../subscriptions/entities/subscription-invoice.entity.js';
+import { Subscription } from '../../subscriptions/entities/subscription.entity.js';
+
+export type AuthProvider = 'LOCAL' | 'GOOGLE';
 
 @Entity('customers')
 @Index(['teamId', 'isActive', 'email'])
 @Index(['teamId', 'isActive', 'phone'])
+@Index('idx_customer_mmr_desc', ['mmr'])
+@Index('idx_customer_google_id', ['googleId'])
 export class Customer extends BaseEntity {
   @Index({ unique: true })
   @Column({ type: 'varchar', length: 255, unique: true })
@@ -20,8 +27,8 @@ export class Customer extends BaseEntity {
   @Column({ type: 'varchar', length: 20, unique: true, nullable: true })
   phone: string | null;
 
-  @Column({ name: 'password_hash', type: 'varchar', length: 255 })
-  passwordHash: string;
+  @Column({ name: 'password_hash', type: 'varchar', length: 255, nullable: true })
+  passwordHash: string | null;
 
   @Column({ name: 'full_name', type: 'varchar', length: 100 })
   fullName: string;
@@ -39,6 +46,14 @@ export class Customer extends BaseEntity {
     default: CustomerRole.PLAYER,
   })
   role: CustomerRole;
+
+  @Column({
+    name: 'auth_provider',
+    type: 'varchar',
+    length: 20,
+    default: 'LOCAL',
+  })
+  authProvider: AuthProvider;
 
   @Column({ type: 'uuid', nullable: true })
   teamId: string | null;
@@ -82,7 +97,25 @@ export class Customer extends BaseEntity {
   @Index()
   googleId: string | null;
 
+  @Column({ type: 'int', default: 1000 })
+  mmr: number;
+
+  @Column({ type: 'timestamp', nullable: true })
+  lastLoginAt: Date;
+
   @ManyToOne(() => Team, { nullable: true, onDelete: 'SET NULL' })
   @JoinColumn({ name: 'teamId' })
   team: Relation<Team> | null;
+
+  @OneToMany(() => Player, (player) => player.customer)
+  players: Relation<Player>[];
+
+  @Column({ type: 'jsonb', nullable: true, name: 'favorite_clubs' })
+  favoriteClubs: { clubId: string; isMain: boolean }[];
+
+  @OneToMany(() => SubscriptionInvoice, (inv) => inv.createdBy)
+  SubscriptionInvoice: Relation<SubscriptionInvoice>[];
+
+  @OneToMany(() => Subscription, (subs) => subs.createdBy)
+  Subscription: Relation<Subscription>[];
 }

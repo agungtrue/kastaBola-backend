@@ -1,11 +1,33 @@
-import { IsEmail, IsNotEmpty, IsString } from 'class-validator';
+import { IsEmail, IsNotEmpty, IsString, MinLength } from 'class-validator';
 
 export class LoginCustomerDto {
-  @IsEmail({}, { message: 'Format email tidak valid' })
-  @IsNotEmpty({ message: 'Email tidak boleh kosong' })
-  email: string;
-
+  @IsNotEmpty({ message: 'Email atau Nomor HP wajib diisi' })
   @IsString()
-  @IsNotEmpty({ message: 'Password tidak boleh kosong' })
+  emailOrPhone: string;
+
+  @IsNotEmpty()
+  @IsString()
   password: string;
+}
+
+export class RefreshTokenDto {
+  @IsNotEmpty()
+  @IsString()
+  refreshToken: string;
+}
+
+export class ForgotPasswordDto {
+  @IsNotEmpty()
+  @IsString()
+  email: string;
+}
+
+export class ResetPasswordDto {
+  @IsNotEmpty()
+  @IsString()
+  resetToken: string;
+
+  @IsNotEmpty()
+  @MinLength(6)
+  newPassword: string;
 }

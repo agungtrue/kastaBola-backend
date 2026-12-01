@@ -8,11 +8,17 @@ import { PlayersService } from '../players/players.service.js';
 import { Team } from './entities/team.entity.js';
 import { Player } from '../players/entities/player.entity.js';
 import { Match } from '../matches/entities/match.entity.js';
-import { MatchLineup } from '../matches/entities/match-lineup.entity.js'
-import { MatchEvent } from '../matches/entities/match-event.entity.js'
-
+import { MatchLineup } from '../matches/entities/match-lineup.entity.js';
+import { MatchEvent } from '../matches/entities/match-event.entity.js';
+import { Customer } from '../customers/entities/customer.entity.js';
+import { TeamPlayer } from '../players/entities/team_players.entity.js';
+import { AuthModule } from '../auth/auth.module.js';
+import { EventRegistration } from '../organizers/entities/event-registration.entity.js';
 @Module({
-  imports: [TypeOrmModule.forFeature([Team, Player, Match, MatchLineup, MatchEvent])],
+  imports: [
+    TypeOrmModule.forFeature([Team, Player, TeamPlayer, Match, MatchLineup, MatchEvent, Customer, EventRegistration]),
+    AuthModule,
+  ],
   controllers: [TeamsController],
   providers: [TeamsService, PlayersService],
   exports: [TeamsService],

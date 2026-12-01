@@ -1,20 +1,32 @@
-import { Controller, Patch, Param, HttpCode, HttpStatus } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Patch,
+  Param,
+  Body,
+  UseGuards,
+  Request,
+} from '@nestjs/common';
 import { PlayersService } from './players.service.js';
+import { UpdatePlayerDto } from './dto/update-player.dto.js';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 
 @Controller('players')
 export class PlayersController {
   constructor(private readonly playersService: PlayersService) {}
 
-  // PATCH /api/players/:id/toggle-status -> Nonaktifkan/aktifkan pemain
-  @Patch(':id/toggle-status')
-  @HttpCode(HttpStatus.OK)
-  async togglePlayerStatus(@Param('id') playerId: string) {
-    const player = await this.playersService.togglePlayerStatus(playerId);
-    return {
-      message: `Status pemain ${player.fullName} berhasil diubah menjadi ${
-        player.isActive ? 'AKTIF' : 'NONAKTIF'
-      }`,
-      data: player,
-    };
+  @Get(':identifier')
+  async getPlayerByIdentifier(@Param('identifier') identifier: string) {
+    return this.playersService.getPlayerProfileByIdentifier(identifier);
+  }
+
+  @Patch(':id')
+  @UseGuards(JwtAuthGuard)
+  async updatePlayer(
+    @Param('id') id: string,
+    @Request() req: any,
+    @Body() dto: UpdatePlayerDto,
+  ) {
+    return this.playersService.updatePlayerProfile(id, req.user.id, dto);
   }
 }

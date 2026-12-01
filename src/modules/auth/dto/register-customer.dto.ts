@@ -1,4 +1,4 @@
-import { CustomerRole } from '../../../common/enums/identity.enum.js';
+import { CustomerRole, Gender, PlayerPosition, DominantFoot } from '../../../common/enums/identity.enum.js';
 import {
   IsEmail,
   IsNotEmpty,
@@ -33,8 +33,20 @@ export class RegisterCustomerDto {
   @IsOptional()
   @IsString()
   nickname?: string;
+  
+  @IsOptional()
+  @IsEnum(Gender)
+  gender?: Gender;
+
+  @IsOptional()
+  @IsEnum(PlayerPosition)
+  preferredPosition?: PlayerPosition;
 
   @IsOptional()
   @IsEnum(CustomerRole)
   role?: CustomerRole;
+
+  @IsOptional()
+  @IsEnum(DominantFoot)
+  dominantFoot?: DominantFoot;
 }

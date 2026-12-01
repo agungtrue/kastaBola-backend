@@ -12,6 +12,15 @@ export enum CustomerRole {
   OFFICIAL = 'OFFICIAL',
   REFEREE = 'REFEREE',
   VENUE_OWNER = 'VENUE_OWNER',
+  ORGANIZER = 'ORGANIZER',
+}
+
+export enum TeamPlayerRole {
+  OWNER = 'OWNER',
+  MANAGER = 'MANAGER',
+  CAPTAIN = 'CAPTAIN',
+  PLAYER = 'PLAYER',
+  GUEST = 'GUEST',
 }
 
 export enum AccountType {
@@ -45,25 +54,29 @@ export enum GameMode {
 }
 
 export enum MatchStatus {
-  WAITING_ACCEPTANCE = 'WAITING_ACCEPTANCE',
+  DRAFT = 'DRAFT',
   SCHEDULED = 'SCHEDULED',
   LIVE = 'LIVE',
   FINISHED = 'FINISHED',
+  CANCELLED = 'CANCELLED',
 }
 
 export enum MatchEventType {
   GOAL = 'GOAL',
+  OWN_GOAL = 'OWN_GOAL',
   CARD = 'CARD',
+  SAVE = 'SAVE',
+  BLOCK = 'BLOCK',
 }
 
 export enum CardType {
-  YELLOW = 'yellow',
-  RED = 'red',
+  YELLOW = 'YELLOW',
+  RED = 'RED',
 }
 
 export enum TeamSide {
-  HOME = 'home',
-  AWAY = 'away',
+  HOME = 'HOME',
+  AWAY = 'AWAY',
 }
 
 export enum PassType {
@@ -76,4 +89,35 @@ export class ActivePass {
   activatedAt: Date;
   expiresAt: Date;
   isActive: boolean;
+}
+
+export enum EventType {
+  OPEN_MATCH = 'OPEN_MATCH',
+  FEO_MATCH = 'FEO_MATCH',
+  MINI_LEAGUE = 'MINI_LEAGUE',
+  FUN_GAME = 'FUN_GAME',
+  TROFEO = 'TROFEO',
+  SPARING = 'SPARING',
+}
+
+export enum SportType {
+  FUTSAL = 'FUTSAL',
+  MINI_SOCCER = 'MINI_SOCCER',
+  FOOTBALL = 'FOOTBALL',
+}
+
+export enum ScheduleStatus {
+  LIVE = 'LIVE',
+  NONE = 'NONE',
+  DRAFT = 'DRAFT',
+  PUBLISHED = 'PUBLISHED',
+}
+
+export enum EventStatus {
+  DRAFT = 'DRAFT',
+  PUBLISHED = 'PUBLISHED',
+  ONGOING = 'ONGOING',
+  COMPLETED = 'COMPLETED',
+  LIVE = 'LIVE',
+  CANCELLED = 'CANCELLED',
 }

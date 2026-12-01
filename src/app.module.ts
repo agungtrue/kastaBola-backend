@@ -6,12 +6,7 @@ import { envValidationSchema } from './config/env.validation.js';
 import { dataSourceOptions } from './database/data-source.js';
 
 import { AppController } from './app.controller.js';
-import { TeamsController } from './modules/teams/teams.controller.js';
-import { PlayersController } from './modules/players/players.controller.js';
-
 import { AppService } from './app.service.js';
-import { TeamsService } from './modules/teams/teams.service.js';
-import { PlayersService } from './modules/players/players.service.js';
 
 import { AuthModule } from './modules/auth/auth.module.js';
 import { TeamsModule } from './modules/teams/teams.module.js';
@@ -19,16 +14,15 @@ import { PlayersModule } from './modules/players/players.module.js';
 import { MatchesModule } from './modules/matches/matches.module.js';
 import { LeaderboardModule } from './modules/leaderboard/leaderboard.module.js';
 import { AnalyticsModule } from './modules/analytics/analytics.module.js';
+import { OrganizersModule } from './modules/organizers/organizers.module.js';
+import { SubscriptionsModule } from './modules/subscriptions/subscriptions.module.js';
+import { CustomersModule } from './modules/customers/customers.module.js';
+import { StorageModule } from './storage/storage.module.js';
 
 // export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
 @Module({
   imports: [
-    // ObserveModule.forRoot({
-    //   appKey: process.env.OBSERVE_APP_KEY || 'YOUR_APP_KEY',
-    //   appSecret: process.env.OBSERVE_APP_SECRET || 'YOUR_APP_SECRET',
-    //   serviceId: 'kastabola-backend',
-    // }),
     ConfigModule.forRoot({
       isGlobal: true,
       validationSchema: envValidationSchema,
@@ -41,14 +35,19 @@ import { AnalyticsModule } from './modules/analytics/analytics.module.js';
         entities: [],
         migrations: [],
         autoLoadEntities: true,
+        migrationsRun: false,
       }),
     }),
     AuthModule,
+    CustomersModule,
     TeamsModule,
     PlayersModule,
     MatchesModule,
     LeaderboardModule,
-    AnalyticsModule
+    AnalyticsModule,
+    OrganizersModule,
+    SubscriptionsModule,
+    StorageModule
   ],
   controllers: [AppController],
   providers: [AppService],

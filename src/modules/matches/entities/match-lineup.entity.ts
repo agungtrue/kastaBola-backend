@@ -37,6 +37,9 @@ export class MatchLineup {
   @Column({ type: 'boolean', default: false })
   isCaptain: boolean;
 
+  @Column({ type: 'int', nullable: true })
+  jerseyNumber: number | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

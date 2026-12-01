@@ -94,9 +94,9 @@ jobs:
             echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
             docker compose pull kastabola-api
 
-            # 3. Jalankan Migrasi DB Sebelum Restart Service (Gagal = Abort Deploy)
+            # 3. Jalankan Migrasi DB Sebelum Restart Service
             docker compose run --rm --no-deps kastabola-api yarn migration:prod:run
 
-            # 4. Restart Container API Baru & Bersihkan Image Lama
+            # 4. Restart Container API Baru & clean old image
             docker compose up -d --no-deps kastabola-api
             docker image prune -f

@@ -30,7 +30,7 @@ export class EventOwnerGuard implements CanActivate {
     const eventId: string | undefined =
       request.params?.eventId || request.params?.id || request.params?.slug
 
-      console.log({ customerId, eventId, params: request.params })
+      // console.log({ customerId, eventId, params: request.params })
 
     if (!eventId) {
       throw new ForbiddenException('Parameter Event ID tidak ditemukan.');

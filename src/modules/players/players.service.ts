@@ -6,7 +6,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, Repository, ILike, FindOptionsWhere, In } from 'typeorm';
 import { Player } from './entities/player.entity.js';
 import { Team } from '../teams/entities/team.entity.js';
 import { CreatePlayerDto } from './dto/create-player.dto.js';
@@ -107,14 +107,50 @@ export class PlayersService {
   }
 
   async addPlayerToTeam(teamId: string, dto: AddPlayerDto) {
-    // 1. Cari akun Customer berdasarkan email / WhatsApp
-    const customer = await this.customerRepository.findOne({
-      where: [{ email: dto.identifier }, { phone: dto.identifier }],
-    });
-
-    if (!customer) {
+    // 1. Cari akun Customer berdasarkan email / nickname / WhatsApp
+    const rawIdentifier = dto.identifier?.trim();
+    if (!rawIdentifier) {
       throw new NotFoundException(
         'Akun pemain tidak ditemukan. Pastikan pemain sudah mendaftar di Kastabola.',
+      );
+    }
+
+    const cleanNickname = rawIdentifier.replace(/^@+/, '');
+    const normalizedPhone = rawIdentifier.replace(/[\s\-+]/g, '');
+
+    const whereConditions: FindOptionsWhere<Customer>[] = [
+      { email: ILike(rawIdentifier) },
+      { nickname: ILike(cleanNickname) },
+      { phone: rawIdentifier },
+    ];
+
+    // Jika input berupa UUID customer.id yang valid
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawIdentifier)) {
+      whereConditions.push({ id: rawIdentifier });
+    }
+
+    // Normalisasi variasi nomor WA Indonesia (08xxx <-> 628xxx <-> +628xxx)
+    if (/^08\d+$/.test(normalizedPhone)) {
+      whereConditions.push(
+        { phone: normalizedPhone },
+        { phone: `62${normalizedPhone.slice(1)}` },
+        { phone: `+62${normalizedPhone.slice(1)}` },
+      );
+    } else if (/^628\d+$/.test(normalizedPhone)) {
+      whereConditions.push(
+        { phone: normalizedPhone },
+        { phone: `0${normalizedPhone.slice(2)}` },
+        { phone: `+${normalizedPhone}` },
+      );
+    }
+
+    const customer = await this.customerRepository.findOne({
+      where: whereConditions,
+    });
+
+    if (!customer || !customer.isActive) {
+      throw new NotFoundException(
+        'Akun pemain tidak ditemukan atau status tidak aktif. Pastikan pemain sudah mendaftar di Kastabola.',
       );
     }
 
@@ -140,7 +176,7 @@ export class PlayersService {
       where: { playerId: player.id, isActive: true },
     });
 
-    console.log({ activeTeamsCount });
+    // console.log({ activeTeamsCount });
 
     if (activeTeamsCount >= 3) {
       throw new BadRequestException('Pemain ini sudah terdaftar di batas maksimal (3 tim aktif).');
@@ -188,9 +224,63 @@ export class PlayersService {
     return await this.teamPlayerRepository.save(newTeamPlayer);
   }
 
+  private maskEmail(email?: string | null): string | null {
+    if (!email) return null;
+    const [local, domain] = email.split('@');
+    if (!domain) return null;
+    const visible = local.slice(0, 2);
+    return `${visible}***@${domain}`;
+  }
+
+  private maskPhone(phone?: string | null): string | null {
+    if (!phone) return null;
+    if (phone.length <= 6) return '***';
+    return `${phone.slice(0, 4)}****${phone.slice(-3)}`;
+  }
+
   async searchCustomerForInvite(identifier: string) {
-    const customer = await this.customerRepository.findOne({
-      where: [{ email: identifier }, { phone: identifier }],
+    const cleanIdentifier = identifier?.trim();
+    if (!cleanIdentifier || cleanIdentifier.length < 3) {
+      return [];
+    }
+
+    const isEmailQuery = cleanIdentifier.includes('@') && !cleanIdentifier.startsWith('@');
+    const normalizedPhone = cleanIdentifier.replace(/[\s\-+]/g, '');
+    const isPhoneQuery = /^(08|628)\d{6,}$/.test(normalizedPhone);
+
+    const whereConditions: FindOptionsWhere<Customer>[] = [];
+
+    if (isEmailQuery) {
+      // Email: wajib exact match (case-insensitive) demi privasi
+      whereConditions.push({ email: ILike(cleanIdentifier), isActive: true });
+    } else if (isPhoneQuery) {
+      // Phone: wajib exact match setelah normalisasi 08 <-> 628
+      const local08 = normalizedPhone.startsWith('62')
+        ? `0${normalizedPhone.slice(2)}`
+        : normalizedPhone;
+      const intl62 = normalizedPhone.startsWith('0')
+        ? `62${normalizedPhone.slice(1)}`
+        : normalizedPhone;
+
+      whereConditions.push(
+        { phone: local08, isActive: true },
+        { phone: intl62, isActive: true },
+        { phone: `+${intl62}`, isActive: true },
+      );
+    } else {
+      // Nickname: partial match (minimal 3 karakter, tanpa awalan @)
+      const normalizedNickname = cleanIdentifier.replace(/^@+/, '');
+      if (normalizedNickname.length < 3) return [];
+      const escaped = normalizedNickname.replace(/[%_\\]/g, '\\$&');
+
+      whereConditions.push({
+        nickname: ILike(`%${escaped}%`),
+        isActive: true,
+      });
+    }
+
+    const customers = await this.customerRepository.find({
+      where: whereConditions,
       select: {
         id: true,
         email: true,
@@ -199,38 +289,51 @@ export class PlayersService {
         nickname: true,
         avatarUrl: true,
         preferredPosition: true,
-        isActive: true,
       },
+      take: 8,
     });
 
-    if (!customer || !customer.isActive) {
-      throw new NotFoundException('Akun pemain tidak ditemukan atau status tidak aktif.');
-    }
+    if (!customers.length) return [];
 
-    // 1. Cari profil Player global milik Customer
-    const player = await this.playerRepository.findOne({
-      where: { customerId: customer.id },
-      select: { id: true },
+    // Ambil profil player & jumlah tim aktif sekaligus (hindari N+1 query)
+    const customerIds = customers.map((c) => c.id);
+    const players = await this.playerRepository.find({
+      where: { customerId: In(customerIds) },
+      select: { id: true, customerId: true },
     });
 
-    // 2. Hitung jumlah tim aktif yang sedang diikuti via team_players
-    const activeTeamsCount = player
-      ? await this.teamPlayerRepository.count({
-          where: { playerId: player.id, isActive: true },
-        })
-      : 0;
+    const playerMap = new Map(players.map((p) => [p.customerId, p.id]));
+    const playerIds = players.map((p) => p.id);
 
-    return {
-      id: customer.id,
-      fullName: customer.fullName,
-      nickname: customer.nickname,
-      email: customer.email,
-      phone: customer.phone,
-      avatarUrl: customer.avatarUrl,
-      preferredPosition: customer.preferredPosition,
-      activeTeamsCount,
-      canJoinTeam: activeTeamsCount < 3, // Validasi Max 3 Tim
-    };
+    const activeCountsRaw = playerIds.length
+      ? await this.teamPlayerRepository
+          .createQueryBuilder('tp')
+          .select('tp.playerId', 'playerId')
+          .addSelect('COUNT(tp.id)', 'count')
+          .where('tp.playerId IN (:...playerIds)', { playerIds })
+          .andWhere('tp.isActive = :isActive', { isActive: true })
+          .groupBy('tp.playerId')
+          .getRawMany()
+      : [];
+
+    const countMap = new Map(activeCountsRaw.map((row) => [row.playerId, Number(row.count)]));
+
+    return customers.map((customer) => {
+      const playerId = playerMap.get(customer.id);
+      const activeTeamsCount = playerId ? (countMap.get(playerId) ?? 0) : 0;
+
+      return {
+        id: customer.id,
+        fullName: customer.fullName,
+        nickname: customer.nickname,
+        email: this.maskEmail(customer.email),
+        phone: this.maskPhone(customer.phone),
+        avatarUrl: customer.avatarUrl,
+        preferredPosition: customer.preferredPosition,
+        activeTeamsCount,
+        canJoinTeam: activeTeamsCount < 3,
+      };
+    });
   }
 
   async getPlayerProfileByIdentifier(identifier: string) {
@@ -248,7 +351,7 @@ export class PlayersService {
         teamPlayers: {
           team: true,
         },
-        customer: true
+        customer: true,
       },
     });
 
@@ -256,7 +359,7 @@ export class PlayersService {
       throw new NotFoundException(`Pemain '${clean}' tidak ditemukan.`);
     }
 
-    console.log({ player })
+    // console.log({ player });
 
     const activeMembership = (player.teamPlayers ?? []).find((tp) => tp.isActive);
 
@@ -412,11 +515,7 @@ export class PlayersService {
     };
   }
 
-  async updatePlayerProfile(
-    playerId: string,
-    userId: string,
-    dto: UpdatePlayerDto,
-  ) {
+  async updatePlayerProfile(playerId: string, userId: string, dto: UpdatePlayerDto) {
     let oldAvatarUrl: string | null = null;
     let oldBannerUrl: string | null = null;
 
@@ -531,19 +630,11 @@ export class PlayersService {
 
     // Hapus file lama dari DO Spaces di luar transaksi setelah commit berhasil
     // (deleteByUrl otomatis mengabaikan URL eksternal seperti foto profil Google)
-    if (
-      dto.avatarUrl !== undefined &&
-      oldAvatarUrl &&
-      oldAvatarUrl !== savedPlayer.avatarUrl
-    ) {
+    if (dto.avatarUrl !== undefined && oldAvatarUrl && oldAvatarUrl !== savedPlayer.avatarUrl) {
       this.storageService.deleteByUrl(oldAvatarUrl).catch(() => {});
     }
 
-    if (
-      dto.bannerUrl !== undefined &&
-      oldBannerUrl &&
-      oldBannerUrl !== savedPlayer.bannerUrl
-    ) {
+    if (dto.bannerUrl !== undefined && oldBannerUrl && oldBannerUrl !== savedPlayer.bannerUrl) {
       this.storageService.deleteByUrl(oldBannerUrl).catch(() => {});
     }
 

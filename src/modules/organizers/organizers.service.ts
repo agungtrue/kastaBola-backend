@@ -109,7 +109,6 @@ export class OrganizersService {
   }
 
   async findBySlug(slug: string): Promise<Organizer> {
-    console.log({ slug });
     const organizer = await this.organizerRepository.findOne({
       where: { slug, isActive: true },
       relations: {

@@ -11,9 +11,15 @@ import { Team, TeamType } from './entities/team.entity.js';
 import { randomBytes } from 'crypto';
 import { CreateTeamDto } from './dto/create-team.dto.js';
 import { generateSlug } from '../../common/utils/slug.util.js';
-import { MatchStatus, PlayerPosition, TeamPlayerRole } from '../../common/enums/identity.enum.js';
+import {
+  MatchStatus,
+  MatchEventType,
+  PlayerPosition,
+  TeamPlayerRole,
+} from '../../common/enums/identity.enum.js';
 import { TeamPlayer } from '../players/entities/team_players.entity.js';
 import { Player } from '../players/entities/player.entity.js';
+import { Match } from '../matches/entities/match.entity.js';
 import { SearchTeamsForEoDto } from './dto/search-teams-for-eo.dto.js';
 import { AddCustomTeamRosterDto } from './dto/manage-custom-roster.dto.js';
 import {
@@ -33,6 +39,8 @@ export class TeamsService {
     private readonly playerRepository: Repository<Player>,
     @InjectRepository(EventRegistration)
     private readonly registrationRepository: Repository<EventRegistration>,
+    @InjectRepository(Match)
+    private readonly matchRepository: Repository<Match>,
   ) {}
 
   // 1. POST /api/teams -> Buat profil tim baru
@@ -495,11 +503,7 @@ export class TeamsService {
   }
 
   // PATCH /api/teams/:teamId -> Update profil & media (logo/banner) tim
-  async updateTeam(
-    teamId: string,
-    customerId: string,
-    dto: UpdateTeamDto,
-  ): Promise<Team> {
+  async updateTeam(teamId: string, customerId: string, dto: UpdateTeamDto): Promise<Team> {
     const team = await this.teamRepository.findOne({
       where: { id: teamId },
     });
@@ -509,8 +513,7 @@ export class TeamsService {
     }
 
     // Validasi hak akses: pembuat tim (createdById), ownerId, atau kapten aktif di roster
-    const isDirectOwner =
-      team.createdById === customerId || team.ownerId === customerId;
+    const isDirectOwner = team.createdById === customerId || team.ownerId === customerId;
 
     let isCaptainInRoster = false;
     if (!isDirectOwner) {
@@ -586,6 +589,147 @@ export class TeamsService {
     }
 
     return await this.teamRepository.save(team);
+  }
+
+  async getTeamMatchHistory(
+    slug: string,
+    filters: {
+      result?: 'ALL' | 'WIN' | 'DRAW' | 'LOSS';
+      status?: string;
+      page?: number;
+      limit?: number;
+    },
+  ) {
+    const team = await this.teamRepository.findOne({
+      where: { publicSlug: slug },
+      select: { id: true, name: true, shortCode: true, logoUrl: true, publicSlug: true },
+    });
+
+    if (!team) {
+      throw new NotFoundException(`Tim dengan slug '${slug}' tidak ditemukan`);
+    }
+
+    const safePage = Math.max(1, Math.floor(filters.page || 1));
+    const safeLimit = Math.min(50, Math.max(1, Math.floor(filters.limit || 10)));
+
+    const qb = this.matchRepository
+      .createQueryBuilder('match')
+      .leftJoinAndSelect('match.homeTeam', 'homeTeam')
+      .leftJoinAndSelect('match.awayTeam', 'awayTeam')
+      .leftJoinAndSelect('match.event', 'event')
+      .leftJoinAndSelect('match.events', 'matchEvent')
+      .leftJoinAndSelect('matchEvent.scorer', 'scorer')
+      .leftJoinAndSelect('matchEvent.assist', 'assist')
+      .where('(match.homeTeamId = :teamId OR match.awayTeamId = :teamId)', {
+        teamId: team.id,
+      });
+
+    // Filter status pertandingan (default: FINISHED + LIVE agar hasil pertandingan & laga berjalan tampil)
+    if (filters.status && filters.status !== 'ALL') {
+      qb.andWhere('match.status = :status', { status: filters.status });
+    } else {
+      qb.andWhere('match.status IN (:...statuses)', {
+        statuses: [MatchStatus.FINISHED, MatchStatus.LIVE, MatchStatus.SCHEDULED],
+      });
+    }
+
+    qb.orderBy('match.createdAt', 'DESC').addOrderBy('match.matchNumber', 'DESC');
+
+    const rawMatches = await qb.getMany();
+
+    const mapped = rawMatches.map((match) => {
+      const isHome = match.homeTeamId === team.id;
+      const myScore = Number(isHome ? (match.homeScore ?? 0) : (match.awayScore ?? 0));
+      const opponentScore = Number(isHome ? (match.awayScore ?? 0) : (match.homeScore ?? 0));
+      const myPenalty = isHome ? match.homePenaltyScore : match.awayPenaltyScore;
+      const opponentPenalty = isHome ? match.awayPenaltyScore : match.homePenaltyScore;
+
+      let outcome: 'WIN' | 'DRAW' | 'LOSS' | 'UPCOMING' | 'LIVE' = 'UPCOMING';
+      if (match.status === MatchStatus.LIVE) {
+        outcome = 'LIVE';
+      } else if (match.status === MatchStatus.FINISHED) {
+        if (myScore > opponentScore) outcome = 'WIN';
+        else if (myScore < opponentScore) outcome = 'LOSS';
+        else if (myPenalty !== null && opponentPenalty !== null && myPenalty !== opponentPenalty) {
+          outcome = myPenalty > opponentPenalty ? 'WIN' : 'LOSS';
+        } else {
+          outcome = 'DRAW';
+        }
+      }
+
+      const opponentEntity = isHome ? match.awayTeam : match.homeTeam;
+      const opponentPlaceholder = isHome ? match.awayPlaceholder : match.homePlaceholder;
+
+      // Ringkasan kontributor gol & kartu tim ini pada match tersebut
+      const myTeamSide = isHome ? 'HOME' : 'AWAY';
+      const timelineEvents = (match.events ?? [])
+        .sort((a, b) => a.minute - b.minute)
+        .map((ev) => ({
+          id: ev.id,
+          minute: ev.minute,
+          teamSide: ev.teamSide,
+          isMyTeam: ev.teamSide === myTeamSide,
+          type: ev.type,
+          cardType: ev.cardType,
+          scorerName: ev.scorer?.nickname || ev.scorer?.fullName || null,
+          assistName: ev.assist?.nickname || ev.assist?.fullName || null,
+          targetName: ev.targetPlayer?.nickname || ev.targetPlayer?.fullName || null,
+        }));
+
+      return {
+        id: match.id,
+        mode: match.mode,
+        status: match.status,
+        roundLabel: match.roundLabel,
+        kickoffTime: match.kickoffTime,
+        venueName: match.venueName || match.event?.venueName || null,
+        pitchName: match.pitchName,
+        playedAt: match.periodStartedAt || match.createdAt,
+        isVerifiedStats: match.isVerifiedStats,
+        isHome,
+        outcome,
+        myScore,
+        opponentScore,
+        myPenaltyScore: myPenalty,
+        opponentPenaltyScore: opponentPenalty,
+        opponent: {
+          id: opponentEntity?.id ?? null,
+          name: opponentEntity?.name || opponentPlaceholder || 'TBD Opponent',
+          shortCode: opponentEntity?.shortCode || 'OPP',
+          logoUrl: opponentEntity?.logoUrl ?? null,
+          publicSlug: opponentEntity?.publicSlug ?? null,
+        },
+        event: match.event
+          ? {
+              id: match.event.id,
+              title: match.event.title,
+              slug: match.event.slug,
+            }
+          : null,
+        teamEvents: timelineEvents,
+      };
+    });
+
+    // Filter berdasarkan hasil akhir (WIN / DRAW / LOSS)
+    const resultFilter = filters.result || 'ALL';
+    const filtered =
+      resultFilter === 'ALL' ? mapped : mapped.filter((m) => m.outcome === resultFilter);
+
+    const totalItems = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(totalItems / safeLimit));
+    const startIndex = (safePage - 1) * safeLimit;
+    const items = filtered.slice(startIndex, startIndex + safeLimit);
+
+    return {
+      items,
+      meta: {
+        page: safePage,
+        limit: safeLimit,
+        totalItems,
+        totalPages,
+        hasNextPage: safePage < totalPages,
+      },
+    };
   }
 
   // HELPER: Formula KPR (1.0 - 10.0)

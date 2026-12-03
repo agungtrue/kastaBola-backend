@@ -142,6 +142,7 @@ export class AuthService {
       ...dto,
       passwordHash,
       authProvider: 'LOCAL',
+      lastLoginAt: new Date(),
     });
 
     const saved = await this.customerRepository.save(customer);

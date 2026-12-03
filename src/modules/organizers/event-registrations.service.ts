@@ -310,7 +310,6 @@ export class EventRegistrationsService {
       .reduce((sum, r) => sum + (r.amountDue || unitPrice), 0);
 
     const projectedMaxRevenue = event.maxSlots * unitPrice;
-    console.log({ event });
 
     const effectiveRefereeFee = event.includeReferee ? event.refereeFee || 0 : 0;
     const effectivePhotographerFee = event.includePhotographer ? event.photographerFee || 0 : 0;

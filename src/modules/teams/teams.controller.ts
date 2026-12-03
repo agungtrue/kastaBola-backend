@@ -91,6 +91,22 @@ export class TeamsController {
     return await this.teamsService.findBySlug(slug);
   }
 
+  @Get(':slug/matches')
+  async getTeamMatches(
+    @Param('slug') slug: string,
+    @Query('result') result?: 'ALL' | 'WIN' | 'DRAW' | 'LOSS',
+    @Query('status') status?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return await this.teamsService.getTeamMatchHistory(slug, {
+      result: result || 'ALL',
+      status,
+      page: page ? Number(page) : 1,
+      limit: limit ? Number(limit) : 10,
+    });
+  }
+
   @Patch(':teamId')
   @UseGuards(JwtAuthGuard)
   async updateTeam(

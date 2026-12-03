@@ -225,8 +225,8 @@ export class MatchEngineService {
 
     const getSlugOrId = (entity: unknown): string | null => {
       if (!entity || typeof entity !== 'object') return null;
-      const record = entity as { slug?: string; id?: string };
-      return record.slug ?? record.id ?? null;
+      const record = entity as { slug?: string; publicSlug?: string; id?: string };
+      return record.slug ?? record.publicSlug ?? record.id ?? null;
     };
 
     const matchRecord = match as unknown as {

@@ -113,6 +113,31 @@ export class EventsController {
     return this.eventRegistrationsService.getMyEventRegistration(eventId, customerId);
   }
 
+  // Kapten/Owner melihat undangan event masuk untuk tim yang dikelola
+  @Get('team-invitations/me')
+  @UseGuards(JwtAuthGuard)
+  async getMyTeamEventInvitations(@Req() req: any) {
+    const customerId: string = req.user.id ?? req.user.sub;
+    return this.eventRegistrationsService.getMyTeamEventInvitations(customerId);
+  }
+
+  // Kapten/Owner ACC atau Tolak undangan event dari EO
+  @Patch('team-invitations/:registrationId/respond')
+  @UseGuards(JwtAuthGuard)
+  async respondToTeamEventInvitation(
+    @Param('registrationId', ParseUUIDPipe) registrationId: string,
+    @Req() req: any,
+    @Body() body: { action: 'ACCEPT' | 'REJECT'; paymentProofUrl?: string },
+  ) {
+    const customerId: string = req.user.id ?? req.user.sub;
+    return this.eventRegistrationsService.respondToTeamEventInvitation(
+      registrationId,
+      customerId,
+      body.action,
+      body.paymentProofUrl,
+    );
+  }
+
   /**
    * Dashboard Owner EO: melihat daftar pendaftar, status pembayaran,
    * sisa kuota, dan kalkulasi Financial Matrix.

@@ -12,7 +12,7 @@ import {
 import type { Relation } from 'typeorm';
 import { Player } from '../../players/entities/player.entity.js';
 import { Team } from '../../teams/entities/team.entity.js';
-import { TeamPlayerRole } from '../../../common/enums/identity.enum.js';
+import { TeamPlayerRole, TeamPlayerStatus } from '../../../common/enums/identity.enum.js';
 
 @Entity('team_players')
 @Unique('uq_player_team', ['playerId', 'teamId'])
@@ -29,13 +29,20 @@ export class TeamPlayer {
   teamId: string;
 
   @Column({ type: 'int', nullable: true })
-  number: number;
+  number: number | null;
 
   @Column({ type: 'enum', enum: TeamPlayerRole, default: TeamPlayerRole.PLAYER })
   role: TeamPlayerRole;
 
   @Column({ name: 'is_active', default: true })
   isActive: boolean;
+
+  @Column({
+    type: 'enum',
+    enum: TeamPlayerStatus,
+    default: TeamPlayerStatus.ACTIVE,
+  })
+  status: TeamPlayerStatus;
 
   @CreateDateColumn()
   createdAt: Date;

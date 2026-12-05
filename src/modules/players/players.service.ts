@@ -20,6 +20,7 @@ import {
   EventStatus,
   MatchEventType,
   TeamSide,
+  TeamPlayerStatus,
 } from '../../common/enums/identity.enum.js';
 import { TeamPlayer } from './entities/team_players.entity.js';
 import { UpdatePlayerDto } from './dto/update-player.dto.js';
@@ -182,46 +183,358 @@ export class PlayersService {
       throw new BadRequestException('Pemain ini sudah terdaftar di batas maksimal (3 tim aktif).');
     }
 
-    // 4. Cek apakah pemain sudah terdaftar di tim ini
     const existingInTeam = await this.teamPlayerRepository.findOne({
       where: { teamId, playerId: player.id },
     });
 
     if (existingInTeam) {
-      throw new ConflictException('Pemain sudah terdaftar di tim ini.');
-    }
-
-    // 5. Validasi nomor punggung agar tidak bentrok dengan pemain aktif lain di tim yang sama
-    if (dto.jerseyNumber) {
-      const numberExist = await this.teamPlayerRepository.findOne({
-        where: { teamId, number: dto.jerseyNumber, isActive: true },
-      });
-
-      if (numberExist) {
+      if (existingInTeam.status === TeamPlayerStatus.ACTIVE) {
+        throw new ConflictException('Pemain sudah terdaftar di tim ini.');
+      }
+      if (existingInTeam.status === TeamPlayerStatus.PENDING_PLAYER) {
         throw new ConflictException(
-          `Nomor punggung #${dto.jerseyNumber} sudah digunakan oleh pemain lain di tim ini.`,
+          'Undangan sudah dikirim dan sedang menunggu persetujuan pemain.',
         );
       }
+      if (existingInTeam.status === TeamPlayerStatus.PENDING_TEAM) {
+        // Jika pemain kebetulan sudah request join sebelumnya, otomatis setujui!
+        existingInTeam.status = TeamPlayerStatus.ACTIVE;
+        existingInTeam.isActive = true;
+        if (dto.jerseyNumber) existingInTeam.number = dto.jerseyNumber;
+        if (dto.isCaptain) {
+          await this.teamPlayerRepository.update(
+            { teamId, role: TeamPlayerRole.CAPTAIN },
+            { role: TeamPlayerRole.PLAYER },
+          );
+          existingInTeam.role = TeamPlayerRole.CAPTAIN;
+        }
+        return await this.teamPlayerRepository.save(existingInTeam);
+      }
+
+      // Jika sebelumnya REJECTED, kirim ulang undangan baru
+      existingInTeam.status = TeamPlayerStatus.PENDING_PLAYER;
+      existingInTeam.isActive = false;
+      existingInTeam.number = dto.jerseyNumber ?? existingInTeam.number;
+      existingInTeam.role = dto.isCaptain ? TeamPlayerRole.CAPTAIN : TeamPlayerRole.PLAYER;
+      return await this.teamPlayerRepository.save(existingInTeam);
     }
 
-    // 6. Jika pendaftaran baru menunjuk Kapten, ubah role kapten lama menjadi PLAYER
-    if (dto.isCaptain) {
-      await this.teamPlayerRepository.update(
-        { teamId, role: TeamPlayerRole.CAPTAIN },
-        { role: TeamPlayerRole.PLAYER },
-      );
-    }
-
-    // 7. Simpan keanggotaan baru ke tabel team_players
+    // 7. Simpan sebagai PENDING_PLAYER (menunggu ACC dari pemain)
     const newTeamPlayer = this.teamPlayerRepository.create({
       teamId,
       playerId: player.id,
       number: dto.jerseyNumber,
       role: dto.isCaptain ? TeamPlayerRole.CAPTAIN : TeamPlayerRole.PLAYER,
-      isActive: true,
+      status: TeamPlayerStatus.PENDING_PLAYER,
+      isActive: false,
     });
 
     return await this.teamPlayerRepository.save(newTeamPlayer);
+  }
+
+  // A. Pemain melihat undangan masuk dari tim (status = PENDING_PLAYER)
+  async getMyTeamInvitations(customerId: string) {
+    const player = await this.playerRepository.findOne({
+      where: { customerId },
+      select: { id: true },
+    });
+    if (!player) return [];
+
+    const invitations = await this.teamPlayerRepository.find({
+      where: {
+        playerId: player.id,
+        status: TeamPlayerStatus.PENDING_PLAYER,
+      },
+      relations: { team: true },
+      order: { createdAt: 'DESC' },
+    });
+
+    return invitations.map((inv) => ({
+      id: inv.id,
+      teamId: inv.teamId,
+      teamName: inv.team?.name ?? 'Tim',
+      teamSlug: inv.team?.publicSlug ?? null,
+      teamLogoUrl: inv.team?.logoUrl ?? null,
+      homeground: inv.team?.homeground ?? null,
+      jerseyNumber: inv.number ?? null,
+      role: inv.role,
+      createdAt: inv.createdAt,
+    }));
+  }
+
+  // B. Pemain ACC / Tolak undangan dari tim
+  async respondToTeamInvitation(
+    customerId: string,
+    membershipId: string,
+    action: 'ACCEPT' | 'REJECT',
+  ) {
+    const player = await this.playerRepository.findOne({
+      where: { customerId },
+      select: { id: true },
+    });
+    if (!player) {
+      throw new NotFoundException('Profil pemain tidak ditemukan.');
+    }
+
+    const membership = await this.teamPlayerRepository.findOne({
+      where: { id: membershipId, playerId: player.id },
+      relations: { team: true },
+    });
+
+    if (!membership || membership.status !== TeamPlayerStatus.PENDING_PLAYER) {
+      throw new NotFoundException('Undangan tim tidak ditemukan atau sudah diproses.');
+    }
+
+    if (action === 'REJECT') {
+      membership.status = TeamPlayerStatus.REJECTED;
+      membership.isActive = false;
+      await this.teamPlayerRepository.save(membership);
+      return { status: 'REJECTED', message: 'Undangan tim ditolak.' };
+    }
+
+    // Validasi batas maksimal 3 tim aktif saat ACC
+    const activeTeamsCount = await this.teamPlayerRepository.count({
+      where: { playerId: player.id, isActive: true },
+    });
+    if (activeTeamsCount >= 3) {
+      throw new BadRequestException(
+        'Kamu sudah terdaftar di batas maksimal (3 tim aktif). Keluar dari salah satu tim terlebih dahulu.',
+      );
+    }
+
+    // Cek bentrok nomor punggung jika sudah dialokasikan saat invite
+    if (membership.number) {
+      const numberConflict = await this.teamPlayerRepository.findOne({
+        where: {
+          teamId: membership.teamId,
+          number: membership.number,
+          isActive: true,
+        },
+      });
+      if (numberConflict) {
+        membership.number = null as any;
+      }
+    }
+
+    if (membership.role === TeamPlayerRole.CAPTAIN) {
+      await this.teamPlayerRepository.update(
+        { teamId: membership.teamId, role: TeamPlayerRole.CAPTAIN, isActive: true },
+        { role: TeamPlayerRole.PLAYER },
+      );
+    }
+
+    membership.status = TeamPlayerStatus.ACTIVE;
+    membership.isActive = true;
+    await this.teamPlayerRepository.save(membership);
+
+    return {
+      status: 'ACTIVE',
+      teamSlug: membership.team?.publicSlug ?? null,
+      message: `Selamat! Kamu resmi bergabung dengan ${membership.team?.name || 'tim'}.`,
+    };
+  }
+
+  // C. Pemain mengajukan Request Join ke tim publik
+  async requestJoinTeam(teamId: string, customerId: string, preferredNumber?: number) {
+    const team = await this.teamRepository.findOne({ where: { id: teamId } });
+    if (!team) {
+      throw new NotFoundException('Tim tidak ditemukan.');
+    }
+
+    if (!team.openRecruitment) {
+      throw new ForbiddenException('Tim ini sedang menutup pendaftaran pemain baru.');
+    }
+
+    const customer = await this.customerRepository.findOne({
+      where: { id: customerId },
+    });
+    if (!customer || !customer.isActive) {
+      throw new NotFoundException('Akun tidak ditemukan atau tidak aktif.');
+    }
+
+    let player = await this.playerRepository.findOne({
+      where: { customerId: customer.id },
+    });
+
+    if (!player) {
+      player = await this.playerRepository.save(
+        this.playerRepository.create({
+          customerId: customer.id,
+          fullName: customer.fullName,
+          nickname: customer.nickname || customer.fullName.split(' ')[0],
+          position: customer.preferredPosition || PlayerPosition.MF,
+          avatarUrl: customer.avatarUrl,
+        }),
+      );
+    }
+
+    const activeTeamsCount = await this.teamPlayerRepository.count({
+      where: { playerId: player.id, isActive: true },
+    });
+
+    if (activeTeamsCount >= 3) {
+      throw new BadRequestException('Kamu sudah terdaftar di batas maksimal (3 tim aktif).');
+    }
+
+    const existing = await this.teamPlayerRepository.findOne({
+      where: { teamId, playerId: player.id },
+    });
+
+    if (existing) {
+      if (existing.status === TeamPlayerStatus.ACTIVE) {
+        throw new ConflictException('Kamu sudah menjadi anggota aktif di tim ini.');
+      }
+      if (existing.status === TeamPlayerStatus.PENDING_TEAM) {
+        throw new ConflictException(
+          'Permintaan bergabungmu sedang menunggu persetujuan kapten tim.',
+        );
+      }
+      if (existing.status === TeamPlayerStatus.PENDING_PLAYER) {
+        // Tim sudah mengundang pemain ini -> langsung aktifkan!
+        existing.status = TeamPlayerStatus.ACTIVE;
+        existing.isActive = true;
+        await this.teamPlayerRepository.save(existing);
+        return {
+          status: 'ACTIVE',
+          message: 'Tim ini sudah mengundangmu sebelumnya. Kamu langsung bergabung ke skuad!',
+        };
+      }
+
+      // Jika sebelumnya REJECTED, ajukan ulang
+      existing.status = TeamPlayerStatus.PENDING_TEAM;
+      existing.isActive = false;
+      if (preferredNumber) existing.number = preferredNumber;
+      await this.teamPlayerRepository.save(existing);
+      return {
+        status: 'PENDING_TEAM',
+        message: 'Permintaan bergabung telah dikirim ulang ke kapten tim.',
+      };
+    }
+
+    const joinRequest = this.teamPlayerRepository.create({
+      teamId,
+      playerId: player.id,
+      number: preferredNumber ?? null,
+      role: TeamPlayerRole.PLAYER,
+      status: TeamPlayerStatus.PENDING_TEAM,
+      isActive: false,
+    });
+
+    await this.teamPlayerRepository.save(joinRequest);
+
+    return {
+      status: 'PENDING_TEAM',
+      message: 'Permintaan bergabung berhasil dikirim. Menunggu persetujuan kapten tim.',
+    };
+  }
+
+  // D. Kapten/Owner melihat daftar request join & pending invite di timnya
+  async getTeamMembershipRequests(teamId: string, customerId: string) {
+    await this.assertTeamManagerAccess(teamId, customerId);
+
+    const rows = await this.teamPlayerRepository.find({
+      where: {
+        teamId,
+        status: In([TeamPlayerStatus.PENDING_TEAM, TeamPlayerStatus.PENDING_PLAYER]),
+      },
+      relations: { player: true },
+      order: { createdAt: 'DESC' },
+    });
+
+    return rows.map((tp) => ({
+      id: tp.id,
+      playerId: tp.playerId,
+      status: tp.status,
+      jerseyNumber: tp.number ?? null,
+      fullName: tp.player?.fullName ?? 'Pemain',
+      nickname: tp.player?.nickname ?? null,
+      avatarUrl: tp.player?.avatarUrl ?? null,
+      position: tp.player?.position ?? PlayerPosition.MF,
+      dominantFoot: tp.player?.dominantFoot ?? null,
+      createdAt: tp.createdAt,
+    }));
+  }
+
+  // E. Kapten/Owner ACC atau Tolak request join dari pemain
+  async respondToJoinRequest(
+    teamId: string,
+    membershipId: string,
+    customerId: string,
+    action: 'APPROVE' | 'REJECT',
+  ) {
+    await this.assertTeamManagerAccess(teamId, customerId);
+
+    const membership = await this.teamPlayerRepository.findOne({
+      where: { id: membershipId, teamId },
+      relations: { player: true },
+    });
+
+    if (!membership || membership.status !== TeamPlayerStatus.PENDING_TEAM) {
+      throw new NotFoundException('Permintaan bergabung tidak ditemukan atau sudah diproses.');
+    }
+
+    if (action === 'REJECT') {
+      membership.status = TeamPlayerStatus.REJECTED;
+      membership.isActive = false;
+      await this.teamPlayerRepository.save(membership);
+      return { status: 'REJECTED', message: 'Permintaan pemain ditolak.' };
+    }
+
+    const activeTeamsCount = await this.teamPlayerRepository.count({
+      where: { playerId: membership.playerId, isActive: true },
+    });
+    if (activeTeamsCount >= 3) {
+      throw new BadRequestException('Pemain ini sudah mencapai batas maksimal 3 tim aktif.');
+    }
+
+    if (membership.number) {
+      const numberConflict = await this.teamPlayerRepository.findOne({
+        where: { teamId, number: membership.number, isActive: true },
+      });
+      if (numberConflict) {
+        membership.number = null as any;
+      }
+    }
+
+    membership.status = TeamPlayerStatus.ACTIVE;
+    membership.isActive = true;
+    await this.teamPlayerRepository.save(membership);
+
+    return {
+      status: 'ACTIVE',
+      message: `${membership.player?.nickname || membership.player?.fullName || 'Pemain'} resmi bergabung ke skuad!`,
+    };
+  }
+
+  // Helper validasi hak akses owner / kapten tim
+  private async assertTeamManagerAccess(teamId: string, customerId: string) {
+    const team = await this.teamRepository.findOne({ where: { id: teamId } });
+    if (!team) {
+      throw new NotFoundException('Tim tidak ditemukan.');
+    }
+
+    if (team.createdById === customerId || team.ownerId === customerId) {
+      return team;
+    }
+
+    const player = await this.playerRepository.findOne({
+      where: { customerId },
+      select: { id: true },
+    });
+
+    if (player) {
+      const isCaptain = await this.teamPlayerRepository.exists({
+        where: {
+          teamId,
+          playerId: player.id,
+          role: TeamPlayerRole.CAPTAIN,
+          isActive: true,
+        },
+      });
+      if (isCaptain) return team;
+    }
+
+    // throw new ForbiddenException('Hanya pemilik atau kapten tim yang dapat mengelola skuad.');
   }
 
   private maskEmail(email?: string | null): string | null {

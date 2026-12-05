@@ -120,8 +120,9 @@ export class TeamsService {
     const winRate = totalMatches > 0 ? Number(((wins / totalMatches) * 100).toFixed(1)) : 0.0;
 
     // Akumulasi statistik per pemain dari match_events & match_lineups via teamPlayers
+    const activeTeamPlayers = (team.teamPlayers || []).filter((tp) => tp.isActive);
     const playersWithStats = await Promise.all(
-      (team.teamPlayers || []).map(async (tp) => {
+      (activeTeamPlayers).map(async (tp) => {
         const player = tp.player;
 
         // Hitung total penampilan pemain KHUSUS di tim ini
@@ -235,6 +236,10 @@ export class TeamsService {
         establishedYear: team.establishedYear,
         captainPhone: team.captainPhone,
         isVerified: team.isVerified,
+        createdById: team.createdById,
+        teamType: team.teamType,
+        openRecruitment: team.openRecruitment,
+        openSparring: team.openSparring,
       },
       statsSummary: {
         totalMatches,
@@ -955,5 +960,45 @@ export class TeamsService {
       },
       summary,
     };
+  }
+
+  async updateTeamSettings(
+    teamId: string,
+    customerId: string,
+    dto: {
+      openRecruitment?: boolean;
+      openSparring?: boolean;
+      homeground?: string;
+      captainPhone?: string;
+    },
+  ) {
+    const team = await this.teamRepository.findOne({ where: { id: teamId } });
+    if (!team) {
+      throw new NotFoundException('Tim tidak ditemukan.');
+    }
+
+    const isOwner = team.createdById === customerId || team.ownerId === customerId;
+    // console.log({ isOwner, dto })
+    if (!isOwner) {
+      const isCaptain = await this.teamRepository.manager
+        .createQueryBuilder('TeamPlayer', 'tp')
+        .innerJoin('tp.player', 'player')
+        .where('tp.teamId = :teamId', { teamId })
+        .andWhere('player.customerId = :customerId', { customerId })
+        .andWhere('tp.role = :role', { role: TeamPlayerRole.CAPTAIN })
+        .andWhere('tp.isActive = true')
+        .getExists();
+
+      if (!isCaptain) {
+        throw new ForbiddenException('Hanya pemilik atau kapten tim yang dapat mengubah pengaturan tim.');
+      }
+    }
+
+    if (dto.openRecruitment !== undefined) team.openRecruitment = dto.openRecruitment;
+    if (dto.openSparring !== undefined) team.openSparring = dto.openSparring;
+    if (dto.homeground !== undefined) team.homeground = dto.homeground.trim() || null;
+    if (dto.captainPhone !== undefined) team.captainPhone = dto.captainPhone.trim() || null;
+
+    return this.teamRepository.save(team);
   }
 }

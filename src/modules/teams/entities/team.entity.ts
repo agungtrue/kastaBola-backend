@@ -66,7 +66,7 @@ export class Team {
   teamType: TeamType;
 
   @Column({ type: 'varchar', length: 255, nullable: true })
-  homeground: string;
+  homeground: string | null;
 
   @Column({ type: 'int', default: 1600 })
   eloRating: number;

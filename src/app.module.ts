@@ -18,6 +18,7 @@ import { OrganizersModule } from './modules/organizers/organizers.module.js';
 import { SubscriptionsModule } from './modules/subscriptions/subscriptions.module.js';
 import { CustomersModule } from './modules/customers/customers.module.js';
 import { StorageModule } from './storage/storage.module.js';
+import { NotificationsModule } from './modules/notifications/notifications.module.js';
 
 // export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -47,6 +48,7 @@ import { StorageModule } from './storage/storage.module.js';
     AnalyticsModule,
     OrganizersModule,
     SubscriptionsModule,
+    NotificationsModule,
     StorageModule
   ],
   controllers: [AppController],

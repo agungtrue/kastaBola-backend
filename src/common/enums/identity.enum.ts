@@ -121,3 +121,10 @@ export enum EventStatus {
   LIVE = 'LIVE',
   CANCELLED = 'CANCELLED',
 }
+
+export enum TeamPlayerStatus {
+  PENDING_PLAYER = 'PENDING_PLAYER', // Tim mengundang pemain -> menunggu ACC pemain
+  PENDING_TEAM = 'PENDING_TEAM',     // Pemain request join tim -> menunggu ACC kapten/owner tim
+  ACTIVE = 'ACTIVE',                 // Resmi aktif di roster
+  REJECTED = 'REJECTED',             // Ditolak oleh pemain atau kapten
+}

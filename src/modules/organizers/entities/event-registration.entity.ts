@@ -15,10 +15,11 @@ import { Player } from '../../players/entities/player.entity.js';
 import { Team } from '../../teams/entities/team.entity.js';
 
 export enum RegistrationStatus {
-  PENDING = 'PENDING',       // Menunggu pembayaran / verifikasi EO
-  CONFIRMED = 'CONFIRMED',   // Slot terkunci & masuk daftar peserta resmi
-  REJECTED = 'REJECTED',     // Ditolak EO
-  CANCELLED = 'CANCELLED',   // Dibatalkan pendaftar
+  PENDING = 'PENDING',           // Sudah daftar / terima undangan, menunggu verifikasi pembayaran EO
+  INVITED_TEAM = 'INVITED_TEAM', // Diundang manual oleh EO, menunggu ACC Captain/Owner tim
+  CONFIRMED = 'CONFIRMED',       // Slot terkunci resmi
+  REJECTED = 'REJECTED',         // Ditolak EO atau ditolak Captain tim
+  CANCELLED = 'CANCELLED',       // Dibatalkan
 }
 
 @Entity('event_registrations')

@@ -20,6 +20,8 @@ async function bootstrap() {
     ? process.env.FRONTEND_URL.split(',').map((url) => url.trim())
     : ['http://localhost:3000', 'http://localhost:3001', 'http://localhost:3008'];
 
+  // const allowedOrigins = ['http://localhost:3000', 'http://localhost:3001', 'http://localhost:3008'];
+
   app.enableCors({
     origin: allowedOrigins,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],

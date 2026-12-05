@@ -151,4 +151,58 @@ export class TeamsController {
     const customerId = req.user.id ?? req.user.sub;
     return this.teamsService.removePlayerFromCustomTeam(customerId, teamId, playerId);
   }
+
+  // Pemain mengajukan request bergabung ke tim
+  @Post(':teamId/join-requests')
+  @UseGuards(JwtAuthGuard)
+  async requestJoinTeam(
+    @Param('teamId', ParseUUIDPipe) teamId: string,
+    @Req() req: any,
+    @Body('jerseyNumber') jerseyNumber?: number,
+  ) {
+    const customerId = req.user.id ?? req.user.sub;
+    return this.playersService.requestJoinTeam(
+      teamId,
+      customerId,
+      jerseyNumber ? Number(jerseyNumber) : undefined,
+    );
+  }
+
+  // Kapten/Owner melihat daftar request join & pending invite
+  @Get(':teamId/join-requests')
+  @UseGuards(JwtAuthGuard)
+  async getTeamJoinRequests(@Param('teamId', ParseUUIDPipe) teamId: string, @Req() req: any) {
+    const customerId = req.user.id ?? req.user.sub;
+    return this.playersService.getTeamMembershipRequests(teamId, customerId);
+  }
+
+  // Kapten/Owner ACC atau Tolak request join pemain
+  @Patch(':teamId/join-requests/:membershipId')
+  @UseGuards(JwtAuthGuard)
+  async respondToJoinRequest(
+    @Param('teamId', ParseUUIDPipe) teamId: string,
+    @Param('membershipId', ParseUUIDPipe) membershipId: string,
+    @Req() req: any,
+    @Body('action') action: 'APPROVE' | 'REJECT',
+  ) {
+    const customerId = req.user.id ?? req.user.sub;
+    return this.playersService.respondToJoinRequest(teamId, membershipId, customerId, action);
+  }
+
+  @Patch(':teamId/settings')
+  @UseGuards(JwtAuthGuard)
+  async updateTeamSettings(
+    @Param('teamId', ParseUUIDPipe) teamId: string,
+    @Req() req: any,
+    @Body()
+    body: {
+      openRecruitment?: boolean;
+      openSparring?: boolean;
+      homeground?: string;
+      captainPhone?: string;
+    },
+  ) {
+    const customerId = req.user.id ?? req.user.sub;
+    return this.teamsService.updateTeamSettings(teamId, customerId, body);
+  }
 }

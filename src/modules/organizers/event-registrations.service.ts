@@ -17,6 +17,7 @@ import {
   MatchStatus,
   ScheduleStatus,
   SportType,
+  TeamPlayerRole,
 } from '../../common/enums/identity.enum.js';
 import { TeamRepresentativeGuard } from '../teams/guards/team-representative.guard.js';
 import {
@@ -31,6 +32,7 @@ import { TeamsService } from '../teams/teams.service.js';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service.js';
 import { CreateSparingDto, SparingCreationMode } from './dto/create-sparing.dto.js';
 import { Match } from '../matches/entities/match.entity.js';
+import { TeamPlayer } from '../players/entities/team_players.entity.js';
 
 @Injectable()
 export class EventRegistrationsService {
@@ -673,16 +675,25 @@ export class EventRegistrationsService {
           throw new NotFoundException('Tim yang dipilih tidak ditemukan.');
         }
 
+        // Cek duplikasi: termasuk yang masih INVITED_TEAM
         const duplicate = await manager.findOne(EventRegistration, {
           where: {
             eventId,
             teamId: targetTeam.id,
-            status: In([RegistrationStatus.PENDING, RegistrationStatus.CONFIRMED]),
+            status: In([
+              RegistrationStatus.PENDING,
+              RegistrationStatus.INVITED_TEAM,
+              RegistrationStatus.CONFIRMED,
+            ]),
           },
         });
 
         if (duplicate) {
-          throw new ConflictException(`Tim ${targetTeam.name} sudah terdaftar di event ini.`);
+          throw new ConflictException(
+            duplicate.status === RegistrationStatus.INVITED_TEAM
+              ? `Undangan untuk tim ${targetTeam.name} sudah dikirim dan menunggu ACC kapten.`
+              : `Tim ${targetTeam.name} sudah terdaftar di event ini.`,
+          );
         }
 
         // Perbarui kontak PJ jika diisi EO & tim belum punya kontak
@@ -713,21 +724,32 @@ export class EventRegistrationsService {
         throw new BadRequestException('Harap pilih tim terdaftar atau masukkan nama tim custom.');
       }
 
+      const isOfficialTeam = targetTeam.teamType === TeamType.OFFICIAL;
+      const initialStatus = isOfficialTeam
+        ? RegistrationStatus.INVITED_TEAM
+        : RegistrationStatus.CONFIRMED;
+
       // Simpan registrasi langsung dengan status CONFIRMED
       const registration = manager.create(EventRegistration, {
         eventId,
         teamId: targetTeam.id,
         registeredById: eoCustomerId,
-        status: RegistrationStatus.CONFIRMED,
+        status: initialStatus,
         amountDue: dto.paidAmount ?? lockedEvent.pricePerTeam ?? 0,
-        notes: dto.notes ?? 'Manual Input oleh EO',
+        notes:
+          dto.notes ??
+          (isOfficialTeam
+            ? 'Undangan EO • Menunggu konfirmasi Kapten Tim'
+            : 'Manual Input oleh EO'),
       });
 
       const savedReg = await manager.save(EventRegistration, registration);
 
-      // Tambah kuota terisi event
-      lockedEvent.filledSlots += 1;
-      await manager.save(Event, lockedEvent);
+      // Hanya kunci slot jika langsung CONFIRMED (tim CUSTOM_TEMP)
+      if (initialStatus === RegistrationStatus.CONFIRMED) {
+        lockedEvent.filledSlots += 1;
+        await manager.save(Event, lockedEvent);
+      }
 
       // Reload dengan relasi team untuk response seragam
       const hydrated = await manager.findOne(EventRegistration, {
@@ -739,7 +761,9 @@ export class EventRegistrationsService {
         },
       });
 
-      await this.ensureSparingMatchCreated(manager, lockedEvent);
+      if (initialStatus === RegistrationStatus.CONFIRMED) {
+        await this.ensureSparingMatchCreated(manager, lockedEvent);
+      }
 
       return this.formatRegistrationItem(hydrated!);
     });
@@ -1239,6 +1263,166 @@ export class EventRegistrationsService {
       await manager.update(Match, { eventId: event.id }, { isVerifiedStats: true });
 
       return { unlocked: true, eventId: event.id };
+    });
+  }
+
+  /**
+   * 5. CAPTAIN / OWNER TIM: MELIHAT UNDANGAN EVENT MASUK UNTUK SEMUA TIM YANG DIKELOLA
+   */
+  async getMyTeamEventInvitations(customerId: string) {
+    // Cari tim di mana user adalah owner/creator ATAU kapten aktif
+    const ownedTeams = await this.dataSource.getRepository(Team).find({
+      where: [{ createdById: customerId }, { ownerId: customerId }],
+      select: { id: true },
+    });
+
+    const player = await this.playerRepository.findOne({
+      where: { customerId },
+      select: { id: true },
+    });
+
+    let captainTeamIds: string[] = [];
+    if (player) {
+      const captainMemberships = await this.dataSource.getRepository(TeamPlayer).find({
+        where: {
+          playerId: player.id,
+          role: TeamPlayerRole.CAPTAIN,
+          isActive: true,
+        },
+        select: { teamId: true },
+      });
+      captainTeamIds = captainMemberships.map((m) => m.teamId);
+    }
+
+    const managedTeamIds = Array.from(
+      new Set([...ownedTeams.map((t) => t.id), ...captainTeamIds]),
+    );
+
+    if (managedTeamIds.length === 0) return [];
+
+    const invitations = await this.registrationRepository.find({
+      where: {
+        teamId: In(managedTeamIds),
+        status: RegistrationStatus.INVITED_TEAM,
+      },
+      relations: {
+        team: true,
+        event: {
+          organizer: true,
+        },
+      },
+      order: { createdAt: 'DESC' },
+    });
+
+    return invitations
+      .filter((inv) => inv.event && inv.event.status !== EventStatus.CANCELLED)
+      .map((inv) => ({
+        id: inv.id,
+        teamId: inv.teamId,
+        teamName: inv.team?.name ?? 'Tim',
+        teamLogoUrl: inv.team?.logoUrl ?? null,
+        teamSlug: inv.team?.publicSlug ?? null,
+        amountDue: inv.amountDue ?? 0,
+        notes: inv.notes ?? null,
+        createdAt: inv.createdAt,
+        event: {
+          id: inv.event.id,
+          slug: inv.event.slug,
+          title: inv.event.title,
+          eventType: inv.event.eventType,
+          venueName: inv.event.venueName,
+          pitchName: inv.event.pitchName ?? null,
+          eventDate: inv.event.eventDate,
+          gameFormat: inv.event.gameFormat,
+          filledSlots: inv.event.filledSlots,
+          maxSlots: inv.event.maxSlots,
+          organizerName: inv.event.organizer?.name ?? 'Penyelenggara',
+          bankAccountInfo: inv.event.organizer?.bankAccountInfo ?? null,
+        },
+      }));
+  }
+
+  /**
+   * 6. CAPTAIN / OWNER TIM: ACC ATAU TOLAK UNDANGAN EVENT DARI EO
+   */
+  async respondToTeamEventInvitation(
+    registrationId: string,
+    customerId: string,
+    action: 'ACCEPT' | 'REJECT',
+    paymentProofUrl?: string,
+  ) {
+    return this.dataSource.transaction(async (manager) => {
+      const registration = await manager.findOne(EventRegistration, {
+        where: { id: registrationId },
+        relations: {
+          team: true,
+          event: true,
+        },
+      });
+
+      if (!registration || registration.status !== RegistrationStatus.INVITED_TEAM) {
+        throw new NotFoundException('Undangan event tidak ditemukan atau sudah diproses.');
+      }
+
+      if (!registration.teamId) {
+        throw new BadRequestException('Undangan ini tidak terikat dengan tim.');
+      }
+
+      // Pastikan user adalah owner atau kapten aktif tim tersebut
+      await this.teamRepGuard.verifyTeamRepresentative(customerId, registration.teamId);
+
+      const lockedEvent = await manager.findOne(Event, {
+        where: { id: registration.eventId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!lockedEvent) {
+        throw new NotFoundException('Event tidak ditemukan.');
+      }
+
+      if (action === 'REJECT') {
+        registration.status = RegistrationStatus.REJECTED;
+        registration.notes = 'Undangan ditolak oleh perwakilan tim.';
+        await manager.save(EventRegistration, registration);
+        return {
+          status: RegistrationStatus.REJECTED,
+          message: 'Undangan event telah ditolak.',
+        };
+      }
+
+      if (lockedEvent.filledSlots >= lockedEvent.maxSlots) {
+        throw new ConflictException('Maaf, kuota slot event ini sudah penuh.');
+      }
+
+      // Jika event gratis (amountDue <= 0), langsung CONFIRMED & kunci slot
+      // Jika berbayar, masuk status PENDING agar EO memverifikasi pembayaran
+      const isFree = (registration.amountDue ?? 0) <= 0;
+      registration.status = isFree
+        ? RegistrationStatus.CONFIRMED
+        : RegistrationStatus.PENDING;
+
+      if (paymentProofUrl) {
+        registration.paymentProofUrl = paymentProofUrl;
+      }
+      registration.notes = isFree
+        ? 'Undangan diterima oleh perwakilan tim'
+        : 'Undangan diterima • Menunggu verifikasi pembayaran oleh EO';
+
+      await manager.save(EventRegistration, registration);
+
+      if (isFree) {
+        lockedEvent.filledSlots += 1;
+        await manager.save(Event, lockedEvent);
+        await this.ensureSparingMatchCreated(manager, lockedEvent);
+      }
+
+      return {
+        status: registration.status,
+        eventSlug: lockedEvent.slug,
+        message: isFree
+          ? `Tim ${registration.team?.name ?? ''} resmi terkonfirmasi mengikuti ${lockedEvent.title}!`
+          : `Undangan diterima! Silakan selesaikan pembayaran untuk mengamankan slot tim.`,
+      };
     });
   }
 }

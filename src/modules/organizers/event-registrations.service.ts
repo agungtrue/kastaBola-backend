@@ -550,9 +550,10 @@ export class EventRegistrationsService {
       throw new NotFoundException('Event tidak ditemukan.');
     }
 
+    const isSparingEvent = event.eventType === 'SPARING';
     let confirmedRegistrations: any[] = [];
 
-    if (event.showParticipants) {
+    if (event.showParticipants || isSparingEvent) {
       confirmedRegistrations = await this.registrationRepository.find({
         where: {
           eventId: event.id,
@@ -565,6 +566,8 @@ export class EventRegistrationsService {
         order: { createdAt: 'ASC' },
       });
     }
+
+    const ownerPlayer = event.organizer?.owner ?? null;
 
     return {
       id: event.id,
@@ -601,10 +604,21 @@ export class EventRegistrationsService {
             slug: event.organizer.slug,
             logoUrl: event.organizer.logoUrl,
             verified: event.organizer.isVerified,
-            phone: event.organizer.owner?.phone ?? null,
+            isVerified: event.organizer.isVerified,
+            phone: ownerPlayer?.phone ?? null,
             bankAccountInfo: event.organizer.bankAccountInfo ?? null,
           }
         : null,
+      hostPlayer:
+        isSparingEvent && ownerPlayer
+          ? {
+              id: ownerPlayer.id,
+              fullName: ownerPlayer.fullName,
+              nickname: ownerPlayer.nickname,
+              avatarUrl: ownerPlayer.avatarUrl,
+              isVerified: Boolean(ownerPlayer.isVerified),
+            }
+          : null,
       confirmedParticipants: confirmedRegistrations.map((reg) => ({
         id: reg.id,
         registeredAt: reg.createdAt,
@@ -615,6 +629,7 @@ export class EventRegistrationsService {
               shortCode: reg.team.shortCode,
               logoUrl: reg.team.logoUrl,
               slug: reg.team.publicSlug,
+              isVerified: Boolean(reg.team.isVerified),
             }
           : null,
         player: reg.player
@@ -624,6 +639,7 @@ export class EventRegistrationsService {
               nickname: reg.player.nickname,
               position: reg.player.position,
               avatarUrl: reg.player.avatarUrl,
+              isVerified: Boolean(reg.player.isVerified),
             }
           : null,
       })),

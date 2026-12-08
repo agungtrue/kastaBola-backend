@@ -19,9 +19,11 @@ import {
 interface PlayerAggregate {
   playerId: string;
   playerName: string;
+  playerSlug: string | null;
   avatarUrl: string | null;
   teamId: string;
   teamName: string;
+  teamSlug: string | null;
   appearances: number;
   wins: number;
   cleanSheets: number;
@@ -100,19 +102,29 @@ export class EventStatisticsService {
     const ensurePlayer = (
       playerId: string,
       playerObj:
-        | { fullName?: string; name?: string; avatarUrl?: string | null }
+        | {
+            fullName?: string;
+            name?: string;
+            nickname?: string | null;
+            avatarUrl?: string | null;
+          }
         | null
         | undefined,
-      teamObj: { id?: string; name?: string } | null | undefined,
+      teamObj:
+        | { id?: string; name?: string; publicSlug?: string | null }
+        | null
+        | undefined,
     ): PlayerAggregate => {
       let existing = playerMap.get(playerId);
       if (!existing) {
         existing = {
           playerId,
           playerName: playerObj?.fullName ?? playerObj?.name ?? 'Pemain',
+          playerSlug: playerObj?.nickname ?? null,
           avatarUrl: playerObj?.avatarUrl ?? null,
           teamId: teamObj?.id ?? '',
           teamName: teamObj?.name ?? 'Tim',
+          teamSlug: teamObj?.publicSlug ?? null,
           appearances: 0,
           wins: 0,
           cleanSheets: 0,
@@ -125,6 +137,13 @@ export class EventStatisticsService {
           redCards: 0,
         };
         playerMap.set(playerId, existing);
+      } else {
+        if (!existing.playerSlug && playerObj?.nickname) {
+          existing.playerSlug = playerObj.nickname;
+        }
+        if (!existing.teamSlug && teamObj?.publicSlug) {
+          existing.teamSlug = teamObj.publicSlug;
+        }
       }
       return existing;
     };
@@ -220,11 +239,11 @@ export class EventStatisticsService {
         rank: index + 1,
         playerId: p.playerId,
         playerName: p.playerName,
-        playerSlug: null,
+        playerSlug: p.playerSlug,
         avatarUrl: p.avatarUrl,
         teamId: p.teamId,
         teamName: p.teamName,
-        teamSlug: null,
+        teamSlug: p.teamSlug,
         appearances: p.appearances,
         count: p.mvpPoints,
         mvpPoints: p.mvpPoints,

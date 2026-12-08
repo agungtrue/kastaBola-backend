@@ -5,6 +5,7 @@ import {
   IsString,
   MaxLength,
   ValidateNested,
+  IsUUID,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
@@ -29,6 +30,10 @@ export class UpdatePlayerDto {
   @IsString()
   @MaxLength(120)
   fullName?: string;
+
+  @IsOptional()
+  @IsUUID('4', { message: 'Format primaryTeamId tidak valid.' })
+  primaryTeamId?: string | null;
 
   @IsOptional()
   @IsString()

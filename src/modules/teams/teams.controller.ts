@@ -23,6 +23,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
 import { SearchTeamsForEoDto } from './dto/search-teams-for-eo.dto.js';
 import { AddCustomTeamRosterDto } from './dto/manage-custom-roster.dto.js';
 import { UpdateTeamDto } from './dto/update-team.dto.js';
+import { TeamPlayerRole } from '@/common/enums/identity.enum.js';
 
 @Controller('teams')
 export class TeamsController {
@@ -123,6 +124,28 @@ export class TeamsController {
   @HttpCode(HttpStatus.CREATED)
   async addPlayer(@Param('teamId') teamId: string, @Body() dto: AddPlayerDto) {
     return this.playersService.addPlayerToTeam(teamId, dto);
+  }
+
+  @Patch(':teamId/players/:membershipId')
+  @UseGuards(JwtAuthGuard)
+  async updateTeamMember(
+    @Param('teamId', ParseUUIDPipe) teamId: string,
+    @Param('membershipId', ParseUUIDPipe) membershipId: string,
+    @Req() req: any,
+    @Body()
+    body: {
+      jerseyNumber?: number | null;
+      isActive?: boolean;
+      role?: TeamPlayerRole;
+    },
+  ) {
+    const customerId = req.user.id ?? req.user.sub;
+    return this.playersService.updateTeamMember(
+      teamId,
+      membershipId,
+      customerId,
+      body,
+    );
   }
 
   @Get(':teamId/roster')

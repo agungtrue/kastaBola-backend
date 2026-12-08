@@ -12,6 +12,7 @@ import {
 import type { Relation } from 'typeorm';
 import { Customer } from '../../customers/entities/customer.entity.js';
 import { PlayerPosition, DominantFoot } from '../../../common/enums/identity.enum.js';
+import { Team } from '../../teams/entities/team.entity.js';
 import { TeamPlayer } from '../../players/entities/team_players.entity.js';
 import { MatchLineup } from '../../matches/entities/match-lineup.entity.js';
 
@@ -25,6 +26,13 @@ export class Player {
   // Nullable agar kapten tim bisa buat "Ghost/Dummy Player" sebelum pemain daftar akun
   @Column({ type: 'uuid', nullable: true })
   customerId: string | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  primaryTeamId: string | null;
+
+  @ManyToOne(() => Team, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'primaryTeamId' })
+  primaryTeam: Relation<Team> | null;
 
   @Column({ type: 'varchar', length: 120 })
   fullName: string;

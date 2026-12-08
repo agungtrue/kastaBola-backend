@@ -5,12 +5,13 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { Event } from '../organizers/entities/event.entity.js';
 import { Match } from '../matches/entities/match.entity.js';
 import { MatchLineup } from '../matches/entities/match-lineup.entity.js';
 import { MatchEvent } from '../matches/entities/match-event.entity.js';
 import { TeamPlayer } from '../players/entities/team_players.entity.js';
+import { Player } from '../players/entities/player.entity.js';
 import {
   CardType,
   MatchEventType,
@@ -311,6 +312,8 @@ export class MatchEngineService {
       }
 
       const validTeamIds = new Set([match.homeTeamId, match.awayTeamId].filter(Boolean));
+      const seenPlayerIds = new Set<string>();
+      const duplicatePlayerIds = new Set<string>();
 
       for (const item of dto.lineups) {
         if (!validTeamIds.has(item.teamId)) {
@@ -318,6 +321,26 @@ export class MatchEngineService {
             'Terdapat pemain dari tim yang tidak bertanding di laga ini.',
           );
         }
+
+        if (seenPlayerIds.has(item.playerId)) {
+          duplicatePlayerIds.add(item.playerId);
+        } else {
+          seenPlayerIds.add(item.playerId);
+        }
+      }
+
+      if (duplicatePlayerIds.size > 0) {
+        const duplicatePlayers = await manager.find(Player, {
+          where: { id: In([...duplicatePlayerIds]) },
+          select: { id: true, fullName: true, nickname: true },
+        });
+        const names = duplicatePlayers
+          .map((p) => p.nickname || p.fullName)
+          .join(', ');
+
+        throw new BadRequestException(
+          `Pemain berikut terdaftar di kedua tim sekaligus: ${names || 'pemain duplikat'}. Satu pemain hanya boleh masuk ke salah satu tim dalam satu pertandingan.`,
+        );
       }
 
       await manager.delete(MatchLineup, { matchId });

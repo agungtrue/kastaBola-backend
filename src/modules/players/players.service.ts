@@ -674,7 +674,22 @@ export class PlayersService {
 
     // console.log({ player });
 
-    const activeMembership = (player.teamPlayers ?? []).find((tp) => tp.isActive);
+    const activeMemberships = (player.teamPlayers ?? []).filter(
+      (tp) =>
+        tp.isActive &&
+        tp.status === TeamPlayerStatus.ACTIVE &&
+        tp.team &&
+        tp.team.teamType !== 'CUSTOM_TEMP',
+    );
+
+    const primaryMembership =
+      (player.primaryTeamId
+        ? activeMemberships.find((tp) => tp.teamId === player.primaryTeamId)
+        : undefined) ??
+      activeMemberships[0] ??
+      null;
+
+    // const activeMembership = (player.teamPlayers ?? []).find((tp) => tp.isActive);
 
     // Ambil pertandingan yang sudah FINISHED pada event yang sudah COMPLETED
     // di mana pemain tercatat di lineup atau terlibat di match_events
@@ -767,9 +782,11 @@ export class PlayersService {
         wins += 1;
       }
 
+      const rawMatchDate = m.event?.eventDate ?? m.createdAt;
+
       return {
         id: m.id,
-        date: m.createdAt ? new Date(m.createdAt).toISOString() : null,
+        date: rawMatchDate ? new Date(rawMatchDate).toISOString() : null,
         mode: m.mode,
         roundLabel: m.roundLabel,
         eventId: m.event?.id ?? m.eventId ?? null,
@@ -807,15 +824,26 @@ export class PlayersService {
       city: player.city ?? null,
       bio: player.bio ?? null,
       socialMedia: player.socialMedia ?? null,
-      jerseyNumber: activeMembership?.number ?? null,
-      team: activeMembership?.team
+      primaryTeamId: primaryMembership?.teamId ?? null,
+      jerseyNumber: primaryMembership?.number ?? null,
+      team: primaryMembership?.team
         ? {
-            id: activeMembership.team.id,
-            name: activeMembership.team.name,
-            slug: activeMembership.team.publicSlug,
-            logoUrl: activeMembership.team.logoUrl ?? null,
+            id: primaryMembership.team.id,
+            name: primaryMembership.team.name,
+            slug: primaryMembership.team.publicSlug,
+            logoUrl: primaryMembership.team.logoUrl ?? null,
+            jerseyNumber: primaryMembership.number ?? null,
           }
         : null,
+      activeTeams: activeMemberships.map((tp) => ({
+        id: tp.team.id,
+        name: tp.team.name,
+        slug: tp.team.publicSlug,
+        logoUrl: tp.team.logoUrl ?? null,
+        jerseyNumber: tp.number ?? null,
+        role: tp.role,
+        isPrimary: tp.teamId === primaryMembership?.teamId,
+      })),
       stats: {
         totalMatches,
         goals: totalGoals,
@@ -849,6 +877,31 @@ export class PlayersService {
           code: 'FORBIDDEN_NOT_PLAYER_OWNER',
           message: 'Kamu tidak memiliki hak akses mengubah profil pemain ini.',
         });
+      }
+
+      if (dto.primaryTeamId !== undefined) {
+        if (dto.primaryTeamId === null || dto.primaryTeamId === '') {
+          player.primaryTeamId = null;
+        } else {
+          const teamPlayerRepo = manager.getRepository(TeamPlayer);
+          const membership = await teamPlayerRepo.findOne({
+            where: {
+              playerId: player.id,
+              teamId: dto.primaryTeamId,
+              isActive: true,
+              status: TeamPlayerStatus.ACTIVE,
+            },
+            relations: { team: true },
+          });
+
+          if (!membership || membership.team?.teamType === 'CUSTOM_TEMP') {
+            throw new BadRequestException(
+              'Tim utama harus dipilih dari daftar tim resmi yang sedang aktif kamu ikuti.',
+            );
+          }
+
+          player.primaryTeamId = dto.primaryTeamId;
+        }
       }
 
       // Simpan referensi URL lama sebelum diubah untuk cleanup setelah transaksi sukses
@@ -952,5 +1005,126 @@ export class PlayersService {
     }
 
     return savedPlayer;
+  }
+
+  async updateTeamMember(
+    teamId: string,
+    membershipId: string,
+    customerId: string,
+    dto: {
+      jerseyNumber?: number | null;
+      isActive?: boolean;
+      role?: TeamPlayerRole;
+    },
+  ) {
+    // 1. Validasi hak akses (Owner / Creator / Captain aktif)
+    await this.assertTeamManagerAccess(teamId, customerId);
+
+    const membership = await this.teamPlayerRepository.findOne({
+      where: { id: membershipId, teamId },
+      relations: { player: true },
+    });
+
+    if (!membership) {
+      throw new NotFoundException('Data anggota tim tidak ditemukan.');
+    }
+
+    // Tolak jika status masih pending invite/request (harus di-ACC dulu)
+    if (
+      membership.status === TeamPlayerStatus.PENDING_PLAYER ||
+      membership.status === TeamPlayerStatus.PENDING_TEAM
+    ) {
+      throw new BadRequestException(
+        'Anggota masih berstatus menunggu persetujuan. Selesaikan proses ACC terlebih dahulu.',
+      );
+    }
+
+    const nextIsActive =
+      dto.isActive !== undefined ? dto.isActive : membership.isActive;
+
+    // 2. Jika akan diaktifkan kembali (dari false -> true), cek batas maksimal 3 tim aktif
+    if (!membership.isActive && nextIsActive) {
+      const activeTeamsCount = await this.teamPlayerRepository.count({
+        where: {
+          playerId: membership.playerId,
+          isActive: true,
+        },
+      });
+
+      if (activeTeamsCount >= 3) {
+        throw new BadRequestException(
+          `${membership.player?.nickname || membership.player?.fullName || 'Pemain'} sudah mencapai batas maksimal 3 tim aktif.`,
+        );
+      }
+    }
+
+    // Sinkronisasi Saat Keluar / Dinonaktifkan dari Tim
+    if (!nextIsActive && membership.player?.primaryTeamId === teamId) {
+      await this.playerRepository.update(membership.playerId, {
+        primaryTeamId: null,
+      });
+    }
+
+    // 3. Validasi nomor punggung (1 - 99) & anti-bentrok sesama anggota AKTIF
+    const nextNumber =
+      dto.jerseyNumber !== undefined ? dto.jerseyNumber : membership.number;
+
+    if (nextNumber !== null && nextNumber !== undefined) {
+      if (!Number.isInteger(nextNumber) || nextNumber < 1 || nextNumber > 99) {
+        throw new BadRequestException('Nomor punggung harus antara 1 sampai 99.');
+      }
+
+      if (nextIsActive) {
+        const conflict = await this.teamPlayerRepository.findOne({
+          where: {
+            teamId,
+            number: nextNumber,
+            isActive: true,
+          },
+          relations: { player: true },
+        });
+
+        if (conflict && conflict.id !== membership.id) {
+          const holderName =
+            conflict.player?.nickname || conflict.player?.fullName || 'pemain lain';
+          throw new ConflictException(
+            `Nomor punggung #${nextNumber} sudah dipakai oleh ${holderName}.`,
+          );
+        }
+      }
+    }
+
+    // 4. Update role kapten jika diubah (pastikan hanya 1 kapten aktif)
+    if (dto.role !== undefined) {
+      if (dto.role === TeamPlayerRole.CAPTAIN && nextIsActive) {
+        await this.teamPlayerRepository.update(
+          { teamId, role: TeamPlayerRole.CAPTAIN, isActive: true },
+          { role: TeamPlayerRole.PLAYER },
+        );
+      }
+      membership.role = dto.role;
+    }
+
+    // Jika dinonaktifkan dan sebelumnya kapten, turunkan ke PLAYER agar tidak ada kapten non-aktif
+    if (!nextIsActive && membership.role === TeamPlayerRole.CAPTAIN) {
+      membership.role = TeamPlayerRole.PLAYER;
+    }
+
+    membership.number = nextNumber as any;
+    membership.isActive = nextIsActive;
+    membership.status = nextIsActive
+      ? TeamPlayerStatus.ACTIVE
+      : TeamPlayerStatus.REJECTED;
+
+    const saved = await this.teamPlayerRepository.save(membership);
+
+    return {
+      id: saved.id,
+      playerId: saved.playerId,
+      jerseyNumber: saved.number,
+      isActive: saved.isActive,
+      role: saved.role,
+      status: saved.status,
+    };
   }
 }

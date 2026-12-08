@@ -16,6 +16,7 @@ import {
   MatchEventType,
   PlayerPosition,
   TeamPlayerRole,
+  TeamPlayerStatus,
 } from '../../common/enums/identity.enum.js';
 import { TeamPlayer } from '../players/entities/team_players.entity.js';
 import { Player } from '../players/entities/player.entity.js';
@@ -77,10 +78,12 @@ export class TeamsService {
         homeMatches: {
           events: true,
           lineups: true,
+          event: true,
         },
         awayMatches: {
           events: true,
           lineups: true,
+          event: true,
         },
       },
     });
@@ -89,10 +92,28 @@ export class TeamsService {
       throw new NotFoundException(`Tim dengan slug '${slug}' tidak ditemukan`);
     }
 
-    // Gabungkan seluruh pertandingan (Home & Away) yang sudah FINISHED
-    const allMatches = [...team.homeMatches, ...team.awayMatches].filter(
-      (m) => m.status === MatchStatus.FINISHED,
-    );
+    const allMatches = [...team.homeMatches, ...team.awayMatches]
+      .filter((m) => m.status === MatchStatus.FINISHED)
+      .sort((a, b) => {
+        const timeA = new Date(a.event?.eventDate ?? a.createdAt).getTime();
+        const timeB = new Date(b.event?.eventDate ?? b.createdAt).getTime();
+        if (timeB !== timeA) return timeB - timeA;
+
+        // Tie-breaker 1: Nomor pertandingan dalam event (Putaran 3 > Putaran 2 > Putaran 1)
+        const matchNumA = Number((a as any).matchNumber ?? 0);
+        const matchNumB = Number((b as any).matchNumber ?? 0);
+        if (matchNumB !== matchNumA) return matchNumB - matchNumA;
+
+        // Tie-breaker 2: Jam pertandingan (misal "20:20" > "19:50")
+        const kickA = String((a as any).time ?? (a as any).scheduledTime ?? '');
+        const kickB = String((b as any).time ?? (b as any).scheduledTime ?? '');
+        if (kickB !== kickA) return kickB.localeCompare(kickA);
+
+        // Tie-breaker 3: Waktu update/createdAt terbaru
+        const updatedA = new Date((a as any).updatedAt ?? a.createdAt).getTime();
+        const updatedB = new Date((b as any).updatedAt ?? b.createdAt).getTime();
+        return updatedB - updatedA;
+      });
 
     let wins = 0;
     let draws = 0;
@@ -100,8 +121,9 @@ export class TeamsService {
     let goalsFor = 0;
     let goalsAgainst = 0;
     let cleanSheets = 0;
+    const recentForm: ('W' | 'D' | 'L')[] = [];
 
-    allMatches.forEach((match) => {
+    allMatches.forEach((match, idx) => {
       const isHome = match.homeTeamId === team.id;
       const myScore = isHome ? Number(match.homeScore) : Number(match.awayScore);
       const opponentScore = isHome ? Number(match.awayScore) : Number(match.homeScore);
@@ -111,18 +133,34 @@ export class TeamsService {
 
       if (opponentScore === 0) cleanSheets++;
 
-      if (myScore > opponentScore) wins++;
-      else if (myScore === opponentScore) draws++;
-      else losses++;
+      let outcome: 'W' | 'D' | 'L';
+      if (myScore > opponentScore) {
+        wins++;
+        outcome = 'W';
+      } else if (myScore === opponentScore) {
+        draws++;
+        outcome = 'D';
+      } else {
+        losses++;
+        outcome = 'L';
+      }
+
+      if (idx < 5) {
+        recentForm.push(outcome);
+      }
     });
 
     const totalMatches = allMatches.length;
     const winRate = totalMatches > 0 ? Number(((wins / totalMatches) * 100).toFixed(1)) : 0.0;
 
     // Akumulasi statistik per pemain dari match_events & match_lineups via teamPlayers
-    const activeTeamPlayers = (team.teamPlayers || []).filter((tp) => tp.isActive);
+    const rosterMembers = (team.teamPlayers || []).filter(
+      (tp) =>
+        tp.status !== TeamPlayerStatus.PENDING_PLAYER &&
+        tp.status !== TeamPlayerStatus.PENDING_TEAM,
+    );
     const playersWithStats = await Promise.all(
-      (activeTeamPlayers).map(async (tp) => {
+      rosterMembers.map(async (tp) => {
         const player = tp.player;
 
         // Hitung total penampilan pemain KHUSUS di tim ini
@@ -241,6 +279,7 @@ export class TeamsService {
         openRecruitment: team.openRecruitment,
         openSparring: team.openSparring,
       },
+      recentForm,
       statsSummary: {
         totalMatches,
         winRate,
@@ -990,7 +1029,9 @@ export class TeamsService {
         .getExists();
 
       if (!isCaptain) {
-        throw new ForbiddenException('Hanya pemilik atau kapten tim yang dapat mengubah pengaturan tim.');
+        throw new ForbiddenException(
+          'Hanya pemilik atau kapten tim yang dapat mengubah pengaturan tim.',
+        );
       }
     }
 

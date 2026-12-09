@@ -297,50 +297,60 @@ export class TeamsService {
   }
 
   async getMyTeams(customerId: string): Promise<Team[]> {
-    if (!customerId) {
-      return [];
-    }
+  if (!customerId) {
+    return [];
+  }
 
-    const player = await this.playerRepository.findOne({
-      where: { customerId },
-      select: { id: true },
+  const player = await this.playerRepository.findOne({
+    where: { customerId },
+    select: { id: true, primaryTeamId: true },
+  });
+
+  let joinedTeamIds: string[] = [];
+
+  if (player) {
+    const activeTeamPlayers = await this.teamPlayerRepository.find({
+      where: {
+        playerId: player.id,
+        isActive: true,
+      },
+      select: {
+        teamId: true,
+      },
     });
 
-    let joinedTeamIds: string[] = [];
-
-    if (player) {
-      const activeTeamPlayers = await this.teamPlayerRepository.find({
-        where: {
-          playerId: player.id,
-          isActive: true,
-        },
-        select: {
-          teamId: true,
-        },
-      });
-
-      joinedTeamIds = activeTeamPlayers.map((tp) => tp.teamId);
-    }
-
-    const qb = this.teamRepository
-      .createQueryBuilder('team')
-      .loadRelationIdAndMap('team.playerCount', 'team.teamPlayers', 'teamPlayer', (subQb) =>
-        subQb.where('teamPlayer.isActive = :isActive', { isActive: true }),
-      )
-      .where('team.teamType = :type', { type: TeamType.OFFICIAL })
-      .orderBy('team.createdAt', 'DESC');
-
-    if (joinedTeamIds.length > 0) {
-      qb.andWhere('(team.createdById = :customerId OR team.id IN (:...teamIds))', {
-        customerId,
-        teamIds: joinedTeamIds,
-      });
-    } else {
-      qb.andWhere('team.createdById = :customerId', { customerId });
-    }
-
-    return await qb.getMany();
+    joinedTeamIds = activeTeamPlayers.map((tp) => tp.teamId);
   }
+
+  const qb = this.teamRepository
+    .createQueryBuilder('team')
+    .loadRelationIdAndMap('team.playerCount', 'team.teamPlayers', 'teamPlayer', (subQb) =>
+      subQb.where('teamPlayer.isActive = :isActive', { isActive: true }),
+    )
+    .where('team.teamType = :type', { type: TeamType.OFFICIAL })
+    .orderBy('team.createdAt', 'DESC');
+
+  if (joinedTeamIds.length > 0) {
+    qb.andWhere('(team.createdById = :customerId OR team.id IN (:...teamIds))', {
+      customerId,
+      teamIds: joinedTeamIds,
+    });
+  } else {
+    qb.andWhere('team.createdById = :customerId', { customerId });
+  }
+
+  const teams = await qb.getMany();
+
+  if (player?.primaryTeamId) {
+    teams.sort((a, b) => {
+      if (a.id === player.primaryTeamId) return -1;
+      if (b.id === player.primaryTeamId) return 1;
+      return 0;
+    });
+  }
+
+  return teams;
+}
 
   async findPublicTeams(search?: string) {
     const qb = this.teamRepository

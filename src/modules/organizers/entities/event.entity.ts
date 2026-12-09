@@ -87,6 +87,13 @@ export class Event {
   @Column({ type: 'timestamp' })
   eventDate: Date;
 
+  @Column({
+    name: 'is_registration_locked',
+    type: 'boolean',
+    default: false,
+  })
+  isRegistrationLocked: boolean;
+
   @Column({ type: 'int', default: 120 })
   durationMinutes: number;
 

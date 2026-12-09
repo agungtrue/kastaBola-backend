@@ -27,6 +27,7 @@ import { ActivePassGuard } from '../subscriptions/guards/active-pass.guard.js';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import { UpdateEventInfoDto } from './dto/update-event-info.dto.js';
 import { CreateSparingDto } from './dto/create-sparing.dto.js';
+import { ToggleRegistrationLockDto } from './dto/update-registration-lock.dto.js';
 
 @Controller('events')
 export class EventsController {
@@ -159,6 +160,27 @@ export class EventsController {
     @Body() dto: UpdateRegistrationStatusDto,
   ) {
     return this.eventRegistrationsService.updateRegistrationStatus(eventId, registrationId, dto);
+  }
+
+  @Patch(':id/lock')
+  @UseGuards(JwtAuthGuard, EventOwnerGuard)
+  async toggleRegistrationLock(
+    @Param('id', ParseUUIDPipe) eventId: string,
+    @Body() dto: ToggleRegistrationLockDto,
+  ) {
+    return this.eventRegistrationsService.toggleRegistrationLock(
+      eventId,
+      dto.isRegistrationLocked,
+    );
+  }
+
+  @Patch(':id/cancel')
+  @UseGuards(JwtAuthGuard, EventOwnerGuard)
+  async cancelEvent(
+    @Param('id', ParseUUIDPipe) eventId: string,
+    @Body('reason') reason?: string,
+  ) {
+    return this.eventRegistrationsService.cancelEvent(eventId, reason);
   }
 
   @Patch(':id/registrations/:registrationId/approve')

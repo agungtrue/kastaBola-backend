@@ -156,6 +156,12 @@ export class EventRegistrationsService {
       throw new NotFoundException('Event tidak ditemukan.');
     }
 
+    if (eventPreview.isRegistrationLocked) {
+      throw new BadRequestException(
+        'Pendaftaran untuk event ini sedang ditutup oleh penyelenggara.',
+      );
+    }
+
     const isTeamEvent = this.isTeamBasedEvent(eventPreview.eventType);
 
     // Validasi awal sebelum masuk transaksi DB
@@ -290,7 +296,13 @@ export class EventRegistrationsService {
       where: { eventId: event.id },
       relations: {
         player: true,
-        team: true,
+        team: {
+          teamPlayers: {
+            player: {
+              customer: true,
+            },
+          },
+        },
         registeredBy: true,
       },
       order: { createdAt: 'ASC' },
@@ -415,6 +427,43 @@ export class EventRegistrationsService {
 
       return newRegis;
     });
+  }
+
+  async toggleRegistrationLock(eventId: string, isRegistrationLocked: boolean) {
+    const event = await this.eventRepository.findOne({
+      where: { id: eventId },
+    });
+
+    if (!event) {
+      throw new NotFoundException('Event tidak ditemukan.');
+    }
+
+    event.isRegistrationLocked = isRegistrationLocked;
+    await this.eventRepository.save(event);
+  }
+
+  async cancelEvent(eventId: string, reason?: string) {
+    const event = await this.eventRepository.findOne({
+      where: { id: eventId },
+    });
+
+    if (!event) {
+      throw new NotFoundException('Event tidak ditemukan.');
+    }
+
+    if (
+      event.status !== EventStatus.DRAFT &&
+      event.status !== EventStatus.PUBLISHED
+    ) {
+      throw new BadRequestException(
+        'Event yang sudah berlangsung, selesai, atau dibatalkan tidak dapat dibatalkan lagi.',
+      );
+    }
+
+    event.status = EventStatus.CANCELLED;
+    event.isRegistrationLocked = true;
+
+    await this.eventRepository.save(event);
   }
 
   async approveRegistration(eventId: string, registrationId: string) {
@@ -591,7 +640,7 @@ export class EventRegistrationsService {
       includeLaundry: event.includeLaundry,
       additionalFacilities: event.additionalFacilities,
       matchRules: event.matchRules,
-
+      isRegistrationLocked: event.isRegistrationLocked,
       pricePerSlot: event.pricePerSlot,
       pricePerTeam: event.pricePerTeam,
       maxSlots: event.maxSlots,
@@ -1310,9 +1359,7 @@ export class EventRegistrationsService {
       captainTeamIds = captainMemberships.map((m) => m.teamId);
     }
 
-    const managedTeamIds = Array.from(
-      new Set([...ownedTeams.map((t) => t.id), ...captainTeamIds]),
-    );
+    const managedTeamIds = Array.from(new Set([...ownedTeams.map((t) => t.id), ...captainTeamIds]));
 
     if (managedTeamIds.length === 0) return [];
 
@@ -1413,9 +1460,7 @@ export class EventRegistrationsService {
       // Jika event gratis (amountDue <= 0), langsung CONFIRMED & kunci slot
       // Jika berbayar, masuk status PENDING agar EO memverifikasi pembayaran
       const isFree = (registration.amountDue ?? 0) <= 0;
-      registration.status = isFree
-        ? RegistrationStatus.CONFIRMED
-        : RegistrationStatus.PENDING;
+      registration.status = isFree ? RegistrationStatus.CONFIRMED : RegistrationStatus.PENDING;
 
       if (paymentProofUrl) {
         registration.paymentProofUrl = paymentProofUrl;

@@ -722,8 +722,12 @@ export class TeamsService {
       .leftJoinAndSelect('match.events', 'matchEvent')
       .leftJoinAndSelect('matchEvent.scorer', 'scorer')
       .leftJoinAndSelect('matchEvent.assist', 'assist')
+      .leftJoinAndSelect('matchEvent.targetPlayer', 'targetPlayer') // <-- Tambahkan join ini
       .where('(match.homeTeamId = :teamId OR match.awayTeamId = :teamId)', {
         teamId: team.id,
+      })
+      .andWhere('(match.eventId IS NULL OR event.status NOT IN (:...excludedEventStatuses))', {
+        excludedEventStatuses: [EventStatus.CANCELLED, EventStatus.DRAFT],
       });
 
     // Filter status pertandingan (default: FINISHED + LIVE agar hasil pertandingan & laga berjalan tampil)

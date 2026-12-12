@@ -17,6 +17,8 @@ import {
   PlayerPosition,
   TeamPlayerRole,
   TeamPlayerStatus,
+  EventStatus,
+  ScheduleStatus,
 } from '../../common/enums/identity.enum.js';
 import { TeamPlayer } from '../players/entities/team_players.entity.js';
 import { Player } from '../players/entities/player.entity.js';
@@ -67,23 +69,12 @@ export class TeamsService {
     return await this.teamRepository.save(team);
   }
 
-  // 2. GET /api/teams/:slug -> Get profil publik tim + Roster Pemain + Stats Terakumulasi
   async findBySlug(slug: string) {
     const team = await this.teamRepository.findOne({
       where: { publicSlug: slug },
       relations: {
         teamPlayers: {
           player: true,
-        },
-        homeMatches: {
-          events: true,
-          lineups: true,
-          event: true,
-        },
-        awayMatches: {
-          events: true,
-          lineups: true,
-          event: true,
         },
       },
     });
@@ -92,28 +83,119 @@ export class TeamsService {
       throw new NotFoundException(`Tim dengan slug '${slug}' tidak ditemukan`);
     }
 
-    const allMatches = [...team.homeMatches, ...team.awayMatches]
-      .filter((m) => m.status === MatchStatus.FINISHED)
-      .sort((a, b) => {
-        const timeA = new Date(a.event?.eventDate ?? a.createdAt).getTime();
-        const timeB = new Date(b.event?.eventDate ?? b.createdAt).getTime();
-        if (timeB !== timeA) return timeB - timeA;
+    const validEventCondition = `(
+  m.eventId IS NULL 
+  OR (
+    ev.id IS NOT NULL 
+    AND ev.status NOT IN (:...invalidEventStatuses)
+    AND ev.scheduleStatus = :publishedScheduleStatus
+  )
+)`;
 
-        // Tie-breaker 1: Nomor pertandingan dalam event (Putaran 3 > Putaran 2 > Putaran 1)
-        const matchNumA = Number((a as any).matchNumber ?? 0);
-        const matchNumB = Number((b as any).matchNumber ?? 0);
-        if (matchNumB !== matchNumA) return matchNumB - matchNumA;
+    const commonFilterParams = {
+      teamId: team.id,
+      status: MatchStatus.FINISHED,
+      invalidEventStatuses: [EventStatus.CANCELLED, EventStatus.DRAFT],
+      publishedScheduleStatus: ScheduleStatus.PUBLISHED,
+    };
 
-        // Tie-breaker 2: Jam pertandingan (misal "20:20" > "19:50")
-        const kickA = String((a as any).time ?? (a as any).scheduledTime ?? '');
-        const kickB = String((b as any).time ?? (b as any).scheduledTime ?? '');
-        if (kickB !== kickA) return kickB.localeCompare(kickA);
+    // (menggantikan Cartesian JOIN + 50+ query N+1)
+    const [finishedMatches, lineupStatsRaw, goalStatsRaw, assistStatsRaw] = await Promise.all([
+      // A. Match selesai milik tim ini (hanya kolom yang dibutuhkan untuk form & summary)
+      this.teamRepository.manager
+        .createQueryBuilder('Match', 'm')
+        .leftJoin('m.event', 'ev')
+        .select([
+          'm.id AS id',
+          'm.homeTeamId AS "homeTeamId"',
+          'm.awayTeamId AS "awayTeamId"',
+          'm.homeScore AS "homeScore"',
+          'm.awayScore AS "awayScore"',
+          'm.matchNumber AS "matchNumber"',
+          'm.kickoffTime AS "kickoffTime"',
+          'm.startTime AS "startTime"',
+          'm.createdAt AS "createdAt"',
+          'm.updatedAt AS "updatedAt"',
+          'ev.eventDate AS "eventDate"',
+        ])
+        .where('(m.homeTeamId = :teamId OR m.awayTeamId = :teamId)', commonFilterParams)
+        .andWhere('m.status = :status', commonFilterParams)
+        .andWhere(validEventCondition, commonFilterParams)
+        .getRawMany(),
 
-        // Tie-breaker 3: Waktu update/createdAt terbaru
-        const updatedA = new Date((a as any).updatedAt ?? a.createdAt).getTime();
-        const updatedB = new Date((b as any).updatedAt ?? b.createdAt).getTime();
-        return updatedB - updatedA;
-      });
+      // B. Agregasi penampilan, clean sheet, & kebobolan pemain
+      this.teamRepository.manager
+        .createQueryBuilder('MatchLineup', 'lineup')
+        .innerJoin('lineup.match', 'm')
+        .leftJoin('m.event', 'ev')
+        .select('lineup.playerId', 'playerId')
+        .addSelect('COUNT(DISTINCT m.id)', 'matchesPlayed')
+        .addSelect(
+          `SUM(CASE WHEN (CASE WHEN m.home_team_id = :teamId THEN m.away_score ELSE m.home_score END) = 0 THEN 1 ELSE 0 END)`,
+          'cleanSheetsCount',
+        )
+        .addSelect(
+          `SUM(CASE WHEN m.home_team_id = :teamId THEN m.away_score ELSE m.home_score END)`,
+          'goalsConcededCount',
+        )
+        .where('(m.homeTeamId = :teamId OR m.awayTeamId = :teamId)', commonFilterParams)
+        .andWhere('m.status = :status', commonFilterParams)
+        .andWhere(validEventCondition, commonFilterParams)
+        .groupBy('lineup.playerId')
+        .getRawMany(),
+
+      // C. Agregasi total GOL pemain
+      this.teamRepository.manager
+        .createQueryBuilder('MatchEvent', 'event')
+        .innerJoin('event.match', 'm')
+        .leftJoin('m.event', 'ev')
+        .select('event.scorerPlayerId', 'playerId')
+        .addSelect('COUNT(event.id)', 'goalsCount')
+        .where('(m.homeTeamId = :teamId OR m.awayTeamId = :teamId)', commonFilterParams)
+        .andWhere('m.status = :status', commonFilterParams)
+        .andWhere(validEventCondition, commonFilterParams)
+        .andWhere("event.type = 'GOAL'")
+        .andWhere('event.scorerPlayerId IS NOT NULL')
+        .groupBy('event.scorerPlayerId')
+        .getRawMany(),
+
+      // D. Agregasi total ASSIST pemain
+      this.teamRepository.manager
+        .createQueryBuilder('MatchEvent', 'event')
+        .innerJoin('event.match', 'm')
+        .leftJoin('m.event', 'ev')
+        .select('event.assistPlayerId', 'playerId')
+        .addSelect('COUNT(event.id)', 'assistsCount')
+        .where('(m.homeTeamId = :teamId OR m.awayTeamId = :teamId)', commonFilterParams)
+        .andWhere('m.status = :status', commonFilterParams)
+        .andWhere(validEventCondition, commonFilterParams)
+        .andWhere("event.type = 'GOAL'")
+        .andWhere('event.assistPlayerId IS NOT NULL')
+        .groupBy('event.assistPlayerId')
+        .getRawMany(),
+    ]);
+
+    // 3. Sorting & kalkulasi W/D/L + recentForm (identik dengan logika existing)
+    const allMatches = finishedMatches.sort((a, b) => {
+      const timeA = new Date(a.eventDate ?? a.createdAt).getTime();
+      const timeB = new Date(b.eventDate ?? b.createdAt).getTime();
+      if (timeB !== timeA) return timeB - timeA;
+
+      // Tie-breaker 1: Nomor pertandingan dalam event
+      const matchNumA = Number(a.matchNumber ?? 0);
+      const matchNumB = Number(b.matchNumber ?? 0);
+      if (matchNumB !== matchNumA) return matchNumB - matchNumA;
+
+      // Tie-breaker 2: Jam kickoff pertandingan (kolom kickoffTime / startTime)
+      const kickA = String(a.kickoffTime ?? a.startTime ?? '');
+      const kickB = String(b.kickoffTime ?? b.startTime ?? '');
+      if (kickB !== kickA) return kickB.localeCompare(kickA);
+
+      // Tie-breaker 3: Waktu update/createdAt terbaru
+      const updatedA = new Date(a.updatedAt ?? a.createdAt).getTime();
+      const updatedB = new Date(b.updatedAt ?? b.createdAt).getTime();
+      return updatedB - updatedA;
+    });
 
     let wins = 0;
     let draws = 0;
@@ -130,7 +212,6 @@ export class TeamsService {
 
       goalsFor += myScore;
       goalsAgainst += opponentScore;
-
       if (opponentScore === 0) cleanSheets++;
 
       let outcome: 'W' | 'D' | 'L';
@@ -153,109 +234,76 @@ export class TeamsService {
     const totalMatches = allMatches.length;
     const winRate = totalMatches > 0 ? Number(((wins / totalMatches) * 100).toFixed(1)) : 0.0;
 
-    // Akumulasi statistik per pemain dari match_events & match_lineups via teamPlayers
+    // 4. Lookup statistik di memori dalam O(1) menggunakan Map (tanpa query ulang)
+    const lineupMap = new Map(
+      lineupStatsRaw.map((row) => [
+        row.playerId,
+        {
+          matchesPlayed: Number(row.matchesPlayed ?? 0),
+          cleanSheetsCount: Number(row.cleanSheetsCount ?? 0),
+          goalsConcededCount: Number(row.goalsConcededCount ?? 0),
+        },
+      ]),
+    );
+    const goalsMap = new Map(
+      goalStatsRaw.map((row) => [row.playerId, Number(row.goalsCount ?? 0)]),
+    );
+    const assistsMap = new Map(
+      assistStatsRaw.map((row) => [row.playerId, Number(row.assistsCount ?? 0)]),
+    );
+
     const rosterMembers = (team.teamPlayers || []).filter(
       (tp) =>
         tp.status !== TeamPlayerStatus.PENDING_PLAYER &&
         tp.status !== TeamPlayerStatus.PENDING_TEAM,
     );
-    const playersWithStats = await Promise.all(
-      rosterMembers.map(async (tp) => {
-        const player = tp.player;
 
-        // Hitung total penampilan pemain KHUSUS di tim ini
-        const matchesPlayed = await this.teamRepository.manager
-          .createQueryBuilder('MatchLineup', 'lineup')
-          .innerJoin('lineup.match', 'match')
-          .where('lineup.playerId = :playerId', { playerId: player.id })
-          .andWhere('(match.homeTeamId = :teamId OR match.awayTeamId = :teamId)', {
-            teamId: team.id,
-          })
-          .andWhere('match.status = :status', { status: MatchStatus.FINISHED })
-          .getCount();
+    const playersWithStats = rosterMembers.map((tp) => {
+      const player = tp.player;
+      const lineupStat = lineupMap.get(player.id) ?? {
+        matchesPlayed: 0,
+        cleanSheetsCount: 0,
+        goalsConcededCount: 0,
+      };
+      const goalsCount = goalsMap.get(player.id) ?? 0;
+      const assistsCount = assistsMap.get(player.id) ?? 0;
 
-        // Hitung total Gol dicetak pemain KHUSUS di tim ini
-        const goalsCount = await this.teamRepository.manager
-          .createQueryBuilder('MatchEvent', 'event')
-          .innerJoin('event.match', 'match')
-          .where('event.scorerPlayerId = :playerId', { playerId: player.id })
-          .andWhere('(match.homeTeamId = :teamId OR match.awayTeamId = :teamId)', {
-            teamId: team.id,
-          })
-          .andWhere("event.type = 'GOAL'")
-          .getCount();
+      const isDefenderOrGk =
+        player.position === PlayerPosition.GK || player.position === PlayerPosition.DF;
+      const cleanSheetsCount = isDefenderOrGk ? lineupStat.cleanSheetsCount : 0;
+      const goalsConcededCount = isDefenderOrGk ? lineupStat.goalsConcededCount : 0;
 
-        // Hitung total Assist diberikan pemain KHUSUS di tim ini
-        const assistsCount = await this.teamRepository.manager
-          .createQueryBuilder('MatchEvent', 'event')
-          .innerJoin('event.match', 'match')
-          .where('event.assistPlayerId = :playerId', { playerId: player.id })
-          .andWhere('(match.homeTeamId = :teamId OR match.awayTeamId = :teamId)', {
-            teamId: team.id,
-          })
-          .andWhere("event.type = 'GOAL'")
-          .getCount();
+      const rating = this.calculateKprRating(
+        player.position,
+        lineupStat.matchesPlayed,
+        goalsCount,
+        assistsCount,
+        cleanSheetsCount,
+        goalsConcededCount,
+      );
 
-        // Default statistik bertahan (Clean Sheet & Kebobolan khusus GK / DF)
-        let cleanSheetsCount = 0;
-        let goalsConcededCount = 0;
+      return {
+        id: player.id,
+        teamPlayerId: tp.id,
+        fullName: player.fullName,
+        nickname: player.nickname,
+        avatarUrl: player.avatarUrl,
+        position: player.position,
+        dominantFoot: player.dominantFoot,
+        number: tp.number,
+        role: tp.role,
+        isCaptain: tp.role === TeamPlayerRole.CAPTAIN,
+        isActive: tp.isActive,
+        createdAt: tp.createdAt,
+        matchesPlayed: lineupStat.matchesPlayed,
+        goalsCount,
+        assistsCount,
+        cleanSheetsCount,
+        goalsConcededCount,
+        rating,
+      };
+    });
 
-        if (player.position === PlayerPosition.GK || player.position === PlayerPosition.DF) {
-          // Cari match di mana pemain ini masuk lineup di tim ini
-          const playerLineupMatches = await this.teamRepository.manager
-            .createQueryBuilder('MatchLineup', 'lineup')
-            .innerJoinAndSelect('lineup.match', 'match')
-            .where('lineup.playerId = :playerId', { playerId: player.id })
-            .andWhere('(match.homeTeamId = :teamId OR match.awayTeamId = :teamId)', {
-              teamId: team.id,
-            })
-            .andWhere('match.status = :status', { status: MatchStatus.FINISHED })
-            .getMany();
-
-          playerLineupMatches.forEach((l) => {
-            const m = l.match;
-            const isHome = m.homeTeamId === team.id;
-            const conceded = isHome ? m.awayScore : m.homeScore;
-
-            goalsConcededCount += conceded;
-            if (conceded === 0) cleanSheetsCount++;
-          });
-        }
-
-        // Formula KPR Rating (Kastabola Performance Rating)
-        const rating = this.calculateKprRating(
-          player.position,
-          matchesPlayed,
-          goalsCount,
-          assistsCount,
-          cleanSheetsCount,
-          goalsConcededCount,
-        );
-
-        return {
-          id: player.id,
-          teamPlayerId: tp.id,
-          fullName: player.fullName,
-          nickname: player.nickname,
-          avatarUrl: player.avatarUrl,
-          position: player.position,
-          dominantFoot: player.dominantFoot,
-          number: tp.number,
-          role: tp.role,
-          isCaptain: tp.role === TeamPlayerRole.CAPTAIN,
-          isActive: tp.isActive,
-          createdAt: tp.createdAt,
-          matchesPlayed,
-          goalsCount,
-          assistsCount,
-          cleanSheetsCount,
-          goalsConcededCount,
-          rating,
-        };
-      }),
-    );
-
-    // Ambil Top 3 Performers terurut berdasarkan KPR Rating (hanya pemain aktif)
     const topPerformers = [...playersWithStats]
       .filter((p) => p.isActive)
       .sort((a, b) => b.rating - a.rating)
@@ -297,60 +345,60 @@ export class TeamsService {
   }
 
   async getMyTeams(customerId: string): Promise<Team[]> {
-  if (!customerId) {
-    return [];
-  }
+    if (!customerId) {
+      return [];
+    }
 
-  const player = await this.playerRepository.findOne({
-    where: { customerId },
-    select: { id: true, primaryTeamId: true },
-  });
-
-  let joinedTeamIds: string[] = [];
-
-  if (player) {
-    const activeTeamPlayers = await this.teamPlayerRepository.find({
-      where: {
-        playerId: player.id,
-        isActive: true,
-      },
-      select: {
-        teamId: true,
-      },
+    const player = await this.playerRepository.findOne({
+      where: { customerId },
+      select: { id: true, primaryTeamId: true },
     });
 
-    joinedTeamIds = activeTeamPlayers.map((tp) => tp.teamId);
+    let joinedTeamIds: string[] = [];
+
+    if (player) {
+      const activeTeamPlayers = await this.teamPlayerRepository.find({
+        where: {
+          playerId: player.id,
+          isActive: true,
+        },
+        select: {
+          teamId: true,
+        },
+      });
+
+      joinedTeamIds = activeTeamPlayers.map((tp) => tp.teamId);
+    }
+
+    const qb = this.teamRepository
+      .createQueryBuilder('team')
+      .loadRelationIdAndMap('team.playerCount', 'team.teamPlayers', 'teamPlayer', (subQb) =>
+        subQb.where('teamPlayer.isActive = :isActive', { isActive: true }),
+      )
+      .where('team.teamType = :type', { type: TeamType.OFFICIAL })
+      .orderBy('team.createdAt', 'DESC');
+
+    if (joinedTeamIds.length > 0) {
+      qb.andWhere('(team.createdById = :customerId OR team.id IN (:...teamIds))', {
+        customerId,
+        teamIds: joinedTeamIds,
+      });
+    } else {
+      qb.andWhere('team.createdById = :customerId', { customerId });
+    }
+
+    const teams = await qb.getMany();
+
+    if (player?.primaryTeamId) {
+      teams.sort((a, b) => {
+        if (a.id === player.primaryTeamId) return -1;
+        if (b.id === player.primaryTeamId) return 1;
+        return 0;
+      });
+    }
+
+    return teams;
   }
-
-  const qb = this.teamRepository
-    .createQueryBuilder('team')
-    .loadRelationIdAndMap('team.playerCount', 'team.teamPlayers', 'teamPlayer', (subQb) =>
-      subQb.where('teamPlayer.isActive = :isActive', { isActive: true }),
-    )
-    .where('team.teamType = :type', { type: TeamType.OFFICIAL })
-    .orderBy('team.createdAt', 'DESC');
-
-  if (joinedTeamIds.length > 0) {
-    qb.andWhere('(team.createdById = :customerId OR team.id IN (:...teamIds))', {
-      customerId,
-      teamIds: joinedTeamIds,
-    });
-  } else {
-    qb.andWhere('team.createdById = :customerId', { customerId });
-  }
-
-  const teams = await qb.getMany();
-
-  if (player?.primaryTeamId) {
-    teams.sort((a, b) => {
-      if (a.id === player.primaryTeamId) return -1;
-      if (b.id === player.primaryTeamId) return 1;
-      return 0;
-    });
-  }
-
-  return teams;
-}
 
   async findPublicTeams(search?: string) {
     const qb = this.teamRepository

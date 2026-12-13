@@ -28,6 +28,7 @@ import { Match } from '../matches/entities/match.entity.js';
 import { MatchLineup } from '../matches/entities/match-lineup.entity.js';
 import { MatchEvent } from '../matches/entities/match-event.entity.js';
 import { StorageService } from '../../storage/storage.service.js';
+import { calculateKprRating } from '../../common/utils/kpr-rating.util.js';
 
 @Injectable()
 export class PlayersService {
@@ -176,8 +177,6 @@ export class PlayersService {
     const activeTeamsCount = await this.teamPlayerRepository.count({
       where: { playerId: player.id, isActive: true },
     });
-
-    // console.log({ activeTeamsCount });
 
     if (activeTeamsCount >= 3) {
       throw new BadRequestException('Pemain ini sudah terdaftar di batas maksimal (3 tim aktif).');
@@ -658,6 +657,7 @@ export class PlayersService {
     const isUuid =
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(clean);
 
+    // PILAR 1: Relasi Utama yang Relevan Saja (Profil Player, Keanggotaan Tim, Customer)
     const player = await this.playerRepository.findOne({
       where: isUuid ? [{ id: clean }, { nickname: clean }] : [{ nickname: clean }],
       relations: {
@@ -671,8 +671,6 @@ export class PlayersService {
     if (!player) {
       throw new NotFoundException(`Pemain '${clean}' tidak ditemukan.`);
     }
-
-    // console.log({ player });
 
     const activeMemberships = (player.teamPlayers ?? []).filter(
       (tp) =>
@@ -689,127 +687,245 @@ export class PlayersService {
       activeMemberships[0] ??
       null;
 
-    // const activeMembership = (player.teamPlayers ?? []).find((tp) => tp.isActive);
+    // Kondisi laga sah: match FINISHED dari event COMPLETED atau sparing mandiri (eventId IS NULL)
+    const validMatchFilter = `
+    m.status = :finishedStatus
+    AND (m."eventId" IS NULL OR (ev.id IS NOT NULL AND ev.status = :completedStatus))
+  `;
 
-    // Ambil pertandingan yang sudah FINISHED pada event yang sudah COMPLETED
-    // di mana pemain tercatat di lineup atau terlibat di match_events
-    const finishedMatches = await this.matchRepository
-      .createQueryBuilder('match')
-      .leftJoinAndSelect('match.homeTeam', 'homeTeam')
-      .leftJoinAndSelect('match.awayTeam', 'awayTeam')
-      .leftJoinAndSelect('match.event', 'event')
-      .leftJoinAndSelect('match.events', 'events')
-      .leftJoinAndSelect('match.lineups', 'lineups')
-      .where('match.status = :finishedStatus', {
-        finishedStatus: MatchStatus.FINISHED,
-      })
-      .andWhere('event.status = :completedStatus', {
-        completedStatus: EventStatus.COMPLETED,
-      })
-      .andWhere(
-        `(
-          lineups.playerId = :playerId
-          OR events.scorerPlayerId = :playerId
-          OR events.assistPlayerId = :playerId
-          OR events.targetPlayerId = :playerId
+    const queryParams = {
+      playerId: player.id,
+      finishedStatus: MatchStatus.FINISHED,
+      completedStatus: EventStatus.COMPLETED,
+    };
+
+    // PILAR 2: Eksekusi Paralel (Daftar Match Ringkas + Agregasi Event Pemain di PostgreSQL)
+    const [rawMatches, playerEventAggRaw] = await Promise.all([
+      // A. Match yang diikuti pemain (tanpa join match.events / match.lineups agar bebas Cartesian product)
+      this.matchRepository
+        .createQueryBuilder('m')
+        .leftJoin('m.homeTeam', 'homeTeam')
+        .leftJoin('m.awayTeam', 'awayTeam')
+        .leftJoin('m.event', 'ev')
+        .leftJoin('m.lineups', 'myLineup', 'myLineup.playerId = :playerId', queryParams)
+        .select([
+          'm.id AS id',
+          'm.mode AS mode',
+          'm.roundLabel AS "roundLabel"',
+          'm.homeTeamId AS "homeTeamId"',
+          'm.awayTeamId AS "awayTeamId"',
+          'm.homePlaceholder AS "homePlaceholder"',
+          'm.awayPlaceholder AS "awayPlaceholder"',
+          'm.homeScore AS "homeScore"',
+          'm.awayScore AS "awayScore"',
+          'm.createdAt AS "createdAt"',
+          'm.eventId AS "eventId"',
+          'ev.id AS "eventEntityId"',
+          'ev.title AS "eventTitle"',
+          'ev.slug AS "eventSlug"',
+          'ev.eventDate AS "eventDate"',
+          'homeTeam.name AS "homeTeamName"',
+          'homeTeam.publicSlug AS "homeTeamSlug"',
+          'homeTeam.logoUrl AS "homeTeamLogo"',
+          'awayTeam.name AS "awayTeamName"',
+          'awayTeam.publicSlug AS "awayTeamSlug"',
+          'awayTeam.logoUrl AS "awayTeamLogo"',
+          'myLineup.teamId AS "lineupTeamId"',
+        ])
+        .where(validMatchFilter, queryParams)
+        .andWhere(
+          `(
+          myLineup.id IS NOT NULL
+          OR EXISTS (
+            SELECT 1 FROM match_events me
+            WHERE me."matchId" = m.id
+              AND (
+                me."scorerPlayerId" = :playerId
+                OR me."assistPlayerId" = :playerId
+                OR me."targetPlayerId" = :playerId
+              )
+          )
         )`,
-        { playerId: player.id },
-      )
-      .orderBy('match.createdAt', 'DESC')
-      .getMany();
+          queryParams,
+        )
+        .orderBy('COALESCE(ev.eventDate, m.createdAt)', 'DESC')
+        .addOrderBy('m.createdAt', 'DESC')
+        .getRawMany(),
+
+      // B. Agregasi seluruh statistik event pemain per matchId langsung di PostgreSQL
+      this.matchRepository.manager.query(
+        `
+      SELECT
+        me."matchId" AS "matchId",
+        MAX(me."teamSide") AS "eventTeamSide",
+        SUM(CASE WHEN me.type = 'GOAL' AND me."scorerPlayerId" = $1 THEN 1 ELSE 0 END)::int AS "goals",
+        SUM(CASE WHEN me.type = 'GOAL' AND me."assistPlayerId" = $1 THEN 1 ELSE 0 END)::int AS "assists",
+        SUM(CASE WHEN me.type = 'SAVE' AND me."targetPlayerId" = $1 THEN 1 ELSE 0 END)::int AS "saves",
+        SUM(CASE WHEN me.type = 'BLOCK' AND me."targetPlayerId" = $1 THEN 1 ELSE 0 END)::int AS "blocks",
+        SUM(CASE WHEN me.type = 'OWN_GOAL' AND (me."scorerPlayerId" = $1 OR me."targetPlayerId" = $1) THEN 1 ELSE 0 END)::int AS "ownGoals",
+        SUM(CASE WHEN me.type = 'CARD' AND me."cardType" = 'YELLOW' AND me."targetPlayerId" = $1 THEN 1 ELSE 0 END)::int AS "yellowCards",
+        SUM(CASE WHEN me.type = 'CARD' AND me."cardType" = 'RED' AND me."targetPlayerId" = $1 THEN 1 ELSE 0 END)::int AS "redCards"
+      FROM match_events me
+      INNER JOIN matches m ON m.id = me."matchId"
+      LEFT JOIN events ev ON ev.id = m."eventId"
+      WHERE m.status = $2
+        AND (m."eventId" IS NULL OR (ev.id IS NOT NULL AND ev.status = $3))
+        AND (
+          me."scorerPlayerId" = $1
+          OR me."assistPlayerId" = $1
+          OR me."targetPlayerId" = $1
+        )
+      GROUP BY me."matchId"
+      `,
+        [player.id, MatchStatus.FINISHED, EventStatus.COMPLETED],
+      ),
+    ]);
+
+    // PILAR 3: Lookup O(1) statistik event berdasarkan matchId
+    const matchEventStatsMap = new Map<
+      string,
+      {
+        eventTeamSide: TeamSide | null;
+        goals: number;
+        assists: number;
+        saves: number;
+        blocks: number;
+        ownGoals: number;
+        yellowCards: number;
+        redCards: number;
+      }
+    >(
+      playerEventAggRaw.map((row: any) => [
+        row.matchId,
+        {
+          eventTeamSide: (row.eventTeamSide as TeamSide) ?? null,
+          goals: Number(row.goals ?? 0),
+          assists: Number(row.assists ?? 0),
+          saves: Number(row.saves ?? 0),
+          blocks: Number(row.blocks ?? 0),
+          ownGoals: Number(row.ownGoals ?? 0),
+          yellowCards: Number(row.yellowCards ?? 0),
+          redCards: Number(row.redCards ?? 0),
+        },
+      ]),
+    );
 
     let totalGoals = 0;
     let totalAssists = 0;
     let totalSaves = 0;
     let totalBlocks = 0;
+    let totalCleanSheets = 0;
+    let totalGoalsConceded = 0;
+    let totalYellowCards = 0;
+    let totalRedCards = 0;
+    let totalOwnGoals = 0;
     let wins = 0;
 
-    const matchHistory = finishedMatches.map((m) => {
-      const matchEvents = m.events ?? [];
-      const playerLineup = (m.lineups ?? []).find((l) => l.playerId === player.id);
+    const matchHistory = rawMatches.map((m: any) => {
+      const evStat = matchEventStatsMap.get(m.id) ?? {
+        eventTeamSide: null,
+        goals: 0,
+        assists: 0,
+        saves: 0,
+        blocks: 0,
+        ownGoals: 0,
+        yellowCards: 0,
+        redCards: 0,
+      };
 
-      // Tentukan sisi tim pemain (HOME / AWAY) dari lineup atau event yang melibatkan pemain
+      // Tentukan sisi tim pemain (HOME / AWAY) dari lineup atau fallback ke eventTeamSide
       let playerSide: TeamSide | null = null;
-      if (playerLineup) {
+      if (m.lineupTeamId) {
         playerSide =
-          playerLineup.teamId === m.homeTeamId
+          m.lineupTeamId === m.homeTeamId
             ? TeamSide.HOME
-            : playerLineup.teamId === m.awayTeamId
+            : m.lineupTeamId === m.awayTeamId
               ? TeamSide.AWAY
               : null;
       } else {
-        const involvedEv = matchEvents.find(
-          (ev) =>
-            ev.scorerPlayerId === player.id ||
-            ev.assistPlayerId === player.id ||
-            ev.targetPlayerId === player.id,
-        );
-        playerSide = involvedEv?.teamSide ?? null;
+        playerSide = evStat.eventTeamSide;
       }
 
-      const goalsInMatch = matchEvents.filter(
-        (ev) => ev.type === MatchEventType.GOAL && ev.scorerPlayerId === player.id,
-      ).length;
-
-      const assistsInMatch = matchEvents.filter(
-        (ev) => ev.type === MatchEventType.GOAL && ev.assistPlayerId === player.id,
-      ).length;
-
-      const savesInMatch = matchEvents.filter(
-        (ev) => ev.type === MatchEventType.SAVE && ev.targetPlayerId === player.id,
-      ).length;
-
-      const blocksInMatch = matchEvents.filter(
-        (ev) => ev.type === MatchEventType.BLOCK && ev.targetPlayerId === player.id,
-      ).length;
-
-      totalGoals += goalsInMatch;
-      totalAssists += assistsInMatch;
-      totalSaves += savesInMatch;
-      totalBlocks += blocksInMatch;
-
-      const homeScore = m.homeScore ?? 0;
-      const awayScore = m.awayScore ?? 0;
+      const homeScore = Number(m.homeScore ?? 0);
+      const awayScore = Number(m.awayScore ?? 0);
 
       let result: 'WIN' | 'DRAW' | 'LOSS' | null = null;
+      let concededInMatch = 0;
+
       if (playerSide === TeamSide.HOME) {
         result = homeScore > awayScore ? 'WIN' : homeScore < awayScore ? 'LOSS' : 'DRAW';
+        concededInMatch = awayScore;
       } else if (playerSide === TeamSide.AWAY) {
         result = awayScore > homeScore ? 'WIN' : awayScore < homeScore ? 'LOSS' : 'DRAW';
+        concededInMatch = homeScore;
       }
 
       if (result === 'WIN') {
         wins += 1;
       }
 
-      const rawMatchDate = m.event?.eventDate ?? m.createdAt;
+      if (playerSide !== null) {
+        totalGoalsConceded += concededInMatch;
+        if (concededInMatch === 0) {
+          totalCleanSheets += 1;
+        }
+      }
+
+      totalGoals += evStat.goals;
+      totalAssists += evStat.assists;
+      totalSaves += evStat.saves;
+      totalBlocks += evStat.blocks;
+      totalYellowCards += evStat.yellowCards;
+      totalRedCards += evStat.redCards;
+      totalOwnGoals += evStat.ownGoals;
+
+      const rawMatchDate = m.eventDate ?? m.createdAt;
 
       return {
         id: m.id,
         date: rawMatchDate ? new Date(rawMatchDate).toISOString() : null,
         mode: m.mode,
         roundLabel: m.roundLabel,
-        eventId: m.event?.id ?? m.eventId ?? null,
-        eventTitle: m.event?.title ?? null,
-        eventSlug: m.event?.slug ?? null,
-        homeTeamName: m.homeTeam?.name ?? m.homePlaceholder ?? 'HOME',
-        homeTeamSlug: m.homeTeam?.publicSlug ?? null,
-        homeTeamLogo: m.homeTeam?.logoUrl ?? null,
-        awayTeamName: m.awayTeam?.name ?? m.awayPlaceholder ?? 'AWAY',
-        awayTeamSlug: m.awayTeam?.publicSlug ?? null,
-        awayTeamLogo: m.awayTeam?.logoUrl ?? null,
+        eventId: m.eventEntityId ?? m.eventId ?? null,
+        eventTitle: m.eventTitle ?? null,
+        eventSlug: m.eventSlug ?? null,
+        homeTeamName: m.homeTeamName ?? m.homePlaceholder ?? 'HOME',
+        homeTeamSlug: m.homeTeamSlug ?? null,
+        homeTeamLogo: m.homeTeamLogo ?? null,
+        awayTeamName: m.awayTeamName ?? m.awayPlaceholder ?? 'AWAY',
+        awayTeamSlug: m.awayTeamSlug ?? null,
+        awayTeamLogo: m.awayTeamLogo ?? null,
         homeScore,
         awayScore,
         result,
-        goals: goalsInMatch,
-        assists: assistsInMatch,
-        saves: savesInMatch,
-        blocks: blocksInMatch,
+        goals: evStat.goals,
+        assists: evStat.assists,
+        saves: evStat.saves,
+        blocks: evStat.blocks,
       };
     });
 
     const totalMatches = matchHistory.length;
     const winRate = totalMatches > 0 ? Number(((wins / totalMatches) * 100).toFixed(1)) : null;
+
+    const isDefenderOrGk =
+      player.position === PlayerPosition.GK || player.position === PlayerPosition.DF;
+
+    // Hitung KPR Rating menggunakan utility terpusat
+    const rating = calculateKprRating({
+      position: player.position,
+      matchesPlayed: totalMatches,
+      winsCount: wins,
+      goalsCount: totalGoals,
+      assistsCount: totalAssists,
+      cleanSheetsCount: isDefenderOrGk ? totalCleanSheets : 0,
+      goalsConcededCount: isDefenderOrGk ? totalGoalsConceded : 0,
+      savesCount: totalSaves,
+      blocksCount: totalBlocks,
+      yellowCardsCount: totalYellowCards,
+      redCardsCount: totalRedCards,
+      ownGoalsCount: totalOwnGoals,
+    });
 
     return {
       id: player.id,
@@ -850,7 +966,9 @@ export class PlayersService {
         assists: totalAssists,
         saves: totalSaves,
         blocks: totalBlocks,
+        cleanSheets: isDefenderOrGk ? totalCleanSheets : 0,
         winRate,
+        rating,
       },
       matchHistory,
     };
@@ -1039,8 +1157,7 @@ export class PlayersService {
       );
     }
 
-    const nextIsActive =
-      dto.isActive !== undefined ? dto.isActive : membership.isActive;
+    const nextIsActive = dto.isActive !== undefined ? dto.isActive : membership.isActive;
 
     // 2. Jika akan diaktifkan kembali (dari false -> true), cek batas maksimal 3 tim aktif
     if (!membership.isActive && nextIsActive) {
@@ -1066,8 +1183,7 @@ export class PlayersService {
     }
 
     // 3. Validasi nomor punggung (1 - 99) & anti-bentrok sesama anggota AKTIF
-    const nextNumber =
-      dto.jerseyNumber !== undefined ? dto.jerseyNumber : membership.number;
+    const nextNumber = dto.jerseyNumber !== undefined ? dto.jerseyNumber : membership.number;
 
     if (nextNumber !== null && nextNumber !== undefined) {
       if (!Number.isInteger(nextNumber) || nextNumber < 1 || nextNumber > 99) {
@@ -1112,9 +1228,7 @@ export class PlayersService {
 
     membership.number = nextNumber as any;
     membership.isActive = nextIsActive;
-    membership.status = nextIsActive
-      ? TeamPlayerStatus.ACTIVE
-      : TeamPlayerStatus.REJECTED;
+    membership.status = nextIsActive ? TeamPlayerStatus.ACTIVE : TeamPlayerStatus.REJECTED;
 
     const saved = await this.teamPlayerRepository.save(membership);
 

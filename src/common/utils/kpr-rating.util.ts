@@ -1,5 +1,48 @@
 import { PlayerPosition } from '../enums/identity.enum.js';
 
+export const KPR_CONFIG = {
+  BASE_RATING: 6.0,
+  MIN_RATING: 1.0,
+  MAX_RATING: 10.0,
+  CONCEDED_TOLERANCE_PER_GAME: 2.5, // Toleransi kebobolan standar mini soccer/futsal
+  MAX_CONCEDED_PENALTY: 1.5, // Batas maksimal pengurangan poin akibat kebobolan (khusus GK)
+} as const;
+
+export const KPR_WEIGHTS = {
+  [PlayerPosition.GK]: {
+    cleanSheet: 1.5,
+    save: 0.45,
+    goal: 1.5,
+    assist: 1.5,
+    win: 0.4,
+    excessConcededPenalty: 0.2,
+  },
+  [PlayerPosition.DF]: {
+    cleanSheet: 1.2,
+    block: 0.5,
+    goal: 1.5,
+    assist: 1.0,
+    win: 0.4,
+    excessConcededPenalty: 0, // Bebas penalti kebobolan (tanggung jawab tim/GK)
+  },
+  [PlayerPosition.MF]: {
+    goal: 1.4,
+    assist: 1.1,
+    block: 0.35,
+    win: 0.35,
+  },
+  [PlayerPosition.FW]: {
+    goal: 1.6,
+    assist: 0.9,
+    win: 0.35,
+  },
+  DISCIPLINE: {
+    yellowCard: 0.3,
+    redCard: 1.1,
+    ownGoal: 0.9,
+  },
+} as const;
+
 export interface KprStatsInput {
   position: PlayerPosition;
   matchesPlayed: number;
@@ -13,6 +56,7 @@ export interface KprStatsInput {
   yellowCardsCount?: number;
   redCardsCount?: number;
   ownGoalsCount?: number;
+  ignoreConcededPenalty?: boolean; // Set true untuk sparing (rotasi skuad / durasi panjang)
 }
 
 export function calculateKprRating(stats: KprStatsInput): number {
@@ -31,8 +75,8 @@ export function calculateKprRating(stats: KprStatsInput): number {
     ownGoalsCount = 0,
   } = stats;
 
-  const BASE_RATING = 6.0;
-  const CONFIDENCE_THRESHOLD = 5; // Minimal 5 laga untuk membuka skala penuh 1.0 - 10.0
+  const { BASE_RATING, MIN_RATING, MAX_RATING, CONCEDED_TOLERANCE_PER_GAME, MAX_CONCEDED_PENALTY } =
+    KPR_CONFIG;
 
   if (matchesPlayed <= 0) {
     return BASE_RATING;
@@ -49,57 +93,67 @@ export function calculateKprRating(stats: KprStatsInput): number {
   const rcpg = redCardsCount / matchesPlayed;
   const ogpg = ownGoalsCount / matchesPlayed;
 
-  // Rata-rata kebobolan berlebih di atas toleransi 2 gol/match (standar mini soccer/futsal)
-  const excessConcededPerGame = Math.max(0, goalsConcededCount / matchesPlayed - 2);
+  // Rata-rata kebobolan berlebih di atas toleransi standar mini soccer/futsal
+  const excessConcededPerGame = Math.max(
+    0,
+    goalsConcededCount / matchesPlayed - CONCEDED_TOLERANCE_PER_GAME,
+  );
 
   let rawDelta = 0;
 
   switch (position) {
-    case PlayerPosition.GK:
+    case PlayerPosition.GK: {
+      const w = KPR_WEIGHTS[PlayerPosition.GK];
+      const concededPenalty = stats.ignoreConcededPenalty
+        ? 0
+        : Math.min(MAX_CONCEDED_PENALTY, excessConcededPerGame * w.excessConcededPenalty);
       rawDelta =
-        cspg * 1.5 +
-        spg * 0.45 +
-        (gpg + apg) * 1.5 +
-        wpg * 0.4 -
-        excessConcededPerGame * 0.25;
+        cspg * w.cleanSheet +
+        spg * w.save +
+        gpg * w.goal +
+        apg * w.assist +
+        wpg * w.win -
+        concededPenalty;
       break;
+    }
 
-    case PlayerPosition.DF:
+    case PlayerPosition.DF: {
+      const w = KPR_WEIGHTS[PlayerPosition.DF];
+      const concededPenalty = Math.min(
+        MAX_CONCEDED_PENALTY,
+        excessConcededPerGame * w.excessConcededPenalty,
+      );
       rawDelta =
-        cspg * 1.2 +
-        bpg * 0.5 +
-        gpg * 1.5 +
-        apg * 1.0 +
-        wpg * 0.4 -
-        excessConcededPerGame * 0.25;
+        cspg * w.cleanSheet +
+        bpg * w.block +
+        gpg * w.goal +
+        apg * w.assist +
+        wpg * w.win -
+        concededPenalty;
       break;
+    }
 
-    case PlayerPosition.MF:
-      rawDelta =
-        gpg * 1.4 +
-        apg * 1.1 +
-        bpg * 0.35 +
-        wpg * 0.35;
+    case PlayerPosition.MF: {
+      const w = KPR_WEIGHTS[PlayerPosition.MF];
+      rawDelta = gpg * w.goal + apg * w.assist + bpg * w.block + wpg * w.win;
       break;
+    }
 
     case PlayerPosition.FW:
-    default:
-      rawDelta =
-        gpg * 1.6 +
-        apg * 0.9 +
-        wpg * 0.35;
+    default: {
+      const w = KPR_WEIGHTS[PlayerPosition.FW];
+      rawDelta = gpg * w.goal + apg * w.assist + wpg * w.win;
       break;
+    }
   }
 
   // Penalti disiplin & blunder
-  const disciplinePenalty = ycpg * 0.3 + rcpg * 1.1 + ogpg * 0.9;
+  const d = KPR_WEIGHTS.DISCIPLINE;
+  const disciplinePenalty = ycpg * d.yellowCard + rcpg * d.redCard + ogpg * d.ownGoal;
+
   const rawScore = BASE_RATING + rawDelta - disciplinePenalty;
 
-  // Terapkan confidence factor agar 1 pertandingan tidak langsung 10.0 atau 1.0
-  const confidence = Math.min(1, matchesPlayed / CONFIDENCE_THRESHOLD);
-  const smoothedScore = BASE_RATING + (rawScore - BASE_RATING) * confidence;
-
   // Kunci rentang akhir di [1.0, 10.0] dengan 1 angka desimal
-  const clamped = Math.max(1.0, Math.min(10.0, smoothedScore));
+  const clamped = Math.max(MIN_RATING, Math.min(MAX_RATING, rawScore));
   return Number(clamped.toFixed(1));
 }

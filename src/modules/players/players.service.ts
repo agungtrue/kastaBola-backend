@@ -21,6 +21,7 @@ import {
   MatchEventType,
   TeamSide,
   TeamPlayerStatus,
+  GameMode,
 } from '../../common/enums/identity.enum.js';
 import { TeamPlayer } from './entities/team_players.entity.js';
 import { UpdatePlayerDto } from './dto/update-player.dto.js';
@@ -864,8 +865,13 @@ export class PlayersService {
         wins += 1;
       }
 
+      const isCompetitiveMode = m.mode === GameMode.TOURNAMENT || m.mode === GameMode.KNOCKOUT;
+
       if (playerSide !== null) {
-        totalGoalsConceded += concededInMatch;
+        // Kebobolan hanya dihitung pada pertandingan resmi EVENT (SPARRING 120 menit diabaikan)
+        if (isCompetitiveMode) {
+          totalGoalsConceded += concededInMatch;
+        }
         if (concededInMatch === 0) {
           totalCleanSheets += 1;
         }

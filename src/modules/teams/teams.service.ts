@@ -131,8 +131,8 @@ export class TeamsService {
     p_match."playerId",
     COUNT(DISTINCT p_match."matchId")::int AS "matchesPlayed",
     SUM(CASE WHEN p_match."isWin" = 1 THEN 1 ELSE 0 END)::int AS "winsCount",
-    SUM(CASE WHEN p_match."oppScore" = 0 THEN 1 ELSE 0 END)::int AS "cleanSheetsCount",
-    SUM(p_match."oppScore")::int AS "goalsConcededCount"
+    SUM(CASE WHEN p_match."rawOppScore" = 0 THEN 1 ELSE 0 END)::int AS "cleanSheetsCount",
+    SUM(p_match."eventOppScore")::int AS "goalsConcededCount"
   FROM (
     -- 1. Sumber dari tabel match_lineups
     SELECT
@@ -140,7 +140,12 @@ export class TeamsService {
       m.id AS "matchId",
       CASE WHEN (m.home_team_id = $1 AND m.home_score > m.away_score)
              OR (m.away_team_id = $1 AND m.away_score > m.home_score) THEN 1 ELSE 0 END AS "isWin",
-      CASE WHEN m.home_team_id = $1 THEN COALESCE(m.away_score, 0) ELSE COALESCE(m.home_score, 0) END AS "oppScore"
+      CASE WHEN m.home_team_id = $1 THEN COALESCE(m.away_score, 0) ELSE COALESCE(m.home_score, 0) END AS "rawOppScore",
+      CASE
+        WHEN m.mode IN ('TOURNAMENT', 'KNOCKOUT') AND m.home_team_id = $1 THEN COALESCE(m.away_score, 0)
+        WHEN m.mode IN ('TOURNAMENT', 'KNOCKOUT') AND m.away_team_id = $1 THEN COALESCE(m.home_score, 0)
+        ELSE 0
+      END AS "eventOppScore"
     FROM match_lineups ml
     INNER JOIN matches m ON m.id = ml."matchId"
     LEFT JOIN events ev ON ev.id = m."eventId"
@@ -156,7 +161,12 @@ export class TeamsService {
       m.id AS "matchId",
       CASE WHEN (m.home_team_id = $1 AND m.home_score > m.away_score)
              OR (m.away_team_id = $1 AND m.away_score > m.home_score) THEN 1 ELSE 0 END AS "isWin",
-      CASE WHEN m.home_team_id = $1 THEN COALESCE(m.away_score, 0) ELSE COALESCE(m.home_score, 0) END AS "oppScore"
+      CASE WHEN m.home_team_id = $1 THEN COALESCE(m.away_score, 0) ELSE COALESCE(m.home_score, 0) END AS "rawOppScore",
+      CASE
+        WHEN m.mode IN ('TOURNAMENT', 'KNOCKOUT') AND m.home_team_id = $1 THEN COALESCE(m.away_score, 0)
+        WHEN m.mode IN ('TOURNAMENT', 'KNOCKOUT') AND m.away_team_id = $1 THEN COALESCE(m.home_score, 0)
+        ELSE 0
+      END AS "eventOppScore"
     FROM match_events me
     INNER JOIN matches m ON m.id = me."matchId"
     LEFT JOIN events ev ON ev.id = m."eventId"

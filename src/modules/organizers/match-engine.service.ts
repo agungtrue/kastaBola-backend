@@ -304,6 +304,20 @@ export class MatchEngineService {
     return this.dataSource.transaction(async (manager) => {
       await this.assertEventOwner(eventId, userId, manager);
 
+      // Validasi status fitur premium pada event (return 403 jika belum aktif)
+      const event = await manager.findOne(Event, {
+        where: { id: eventId },
+        select: { id: true, isPremiumUnlocked: true },
+      });
+      if (!event) {
+        throw new NotFoundException('Event tidak ditemukan.');
+      }
+      if (!event.isPremiumUnlocked) {
+        throw new ForbiddenException(
+          'Fitur lineup pertandingan hanya tersedia pada event dengan mode statistik pro (premium).',
+        );
+      }
+
       const match = await manager.findOne(Match, {
         where: { id: matchId, eventId },
       });
@@ -334,9 +348,7 @@ export class MatchEngineService {
           where: { id: In([...duplicatePlayerIds]) },
           select: { id: true, fullName: true, nickname: true },
         });
-        const names = duplicatePlayers
-          .map((p) => p.nickname || p.fullName)
-          .join(', ');
+        const names = duplicatePlayers.map((p) => p.nickname || p.fullName).join(', ');
 
         throw new BadRequestException(
           `Pemain berikut terdaftar di kedua tim sekaligus: ${names || 'pemain duplikat'}. Satu pemain hanya boleh masuk ke salah satu tim dalam satu pertandingan.`,
@@ -372,6 +384,12 @@ export class MatchEngineService {
   ) {
     return this.dataSource.transaction(async (manager) => {
       const event = await this.assertEventOwner(eventId, userId, manager);
+
+      if (!event.isPremiumUnlocked) {
+        throw new ForbiddenException(
+          'Fitur Match Engine (kontrol periode pertandingan) hanya tersedia pada event dengan mode statistik pro (premium).',
+        );
+      }
 
       const match = await manager.findOne(Match, {
         where: { id: matchId, eventId },
@@ -466,6 +484,12 @@ export class MatchEngineService {
   ) {
     return this.dataSource.transaction(async (manager) => {
       const event = await this.assertEventOwner(eventId, userId, manager);
+
+      if (!event.isPremiumUnlocked) {
+        throw new ForbiddenException(
+          'Fitur Match Engine (kontrol periode pertandingan) hanya tersedia pada event dengan mode statistik pro (premium).',
+        );
+      }
 
       const match = await manager.findOne(Match, {
         where: { id: matchId, eventId },
@@ -616,5 +640,4 @@ export class MatchEngineService {
       await this.standingsService.advanceKnockoutWinner(eventId, match, undefined, manager);
     }
   }
-  
 }

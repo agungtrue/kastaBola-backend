@@ -469,7 +469,6 @@ export class EventRegistrationsService {
   async approveRegistration(eventId: string, registrationId: string) {
     return this.dataSource.transaction(async (manager) => {
       // Kunci baris event agar increment filledSlots aman dari race condition
-      //   console.log({ eventId, registrationId })
       const lockedEvent = await manager.findOne(Event, {
         where: { id: eventId },
         lock: { mode: 'pessimistic_write' },

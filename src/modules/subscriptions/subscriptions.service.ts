@@ -56,12 +56,6 @@ export class SubscriptionsService {
       throw new NotFoundException('Paket subskripsi tidak ditemukan atau tidak aktif');
     }
 
-    // if (plan.type === PlanType.PAY_PER_EVENT && !dto.eventId) {
-    //   throw new BadRequestException(
-    //     'eventId wajib disertakan untuk pembelian Match Pass (Pay-Per-Event)',
-    //   );
-    // }
-
     if (dto.eventId) {
       const event = await this.eventRepository.findOne({
         where: { id: dto.eventId },
@@ -255,14 +249,8 @@ export class SubscriptionsService {
     const wibOffsetMs = 7 * 60 * 60 * 1000;
     const wibNow = new Date(now.getTime() + wibOffsetMs);
     const startOfTodayWib = new Date(
-      Date.UTC(
-        wibNow.getUTCFullYear(),
-        wibNow.getUTCMonth(),
-        wibNow.getUTCDate(),
-        0,
-        0,
-        0,
-      ) - wibOffsetMs,
+      Date.UTC(wibNow.getUTCFullYear(), wibNow.getUTCMonth(), wibNow.getUTCDate(), 0, 0, 0) -
+        wibOffsetMs,
     );
 
     const [
@@ -285,10 +273,7 @@ export class SubscriptionsService {
       this.invoiceRepository.find({ where: { status: InvoiceStatus.PAID } }),
     ]);
 
-    const paidRevenue = paidInvoices.reduce(
-      (sum, inv) => sum + Number(inv.amount || 0),
-      0,
-    );
+    const paidRevenue = paidInvoices.reduce((sum, inv) => sum + Number(inv.amount || 0), 0);
 
     return {
       totalCustomers,
@@ -341,7 +326,10 @@ export class SubscriptionsService {
     eventId: string,
     organizerId?: string | null,
   ): Promise<void> {
-    const event = await manager.findOne(Event, { where: { id: eventId } });
+    const event = await manager.findOne(Event, {
+      where: { id: eventId },
+      lock: { mode: 'pessimistic_write' },
+    });
     if (!event) throw new NotFoundException('Event tidak ditemukan');
 
     // Idempotent: jika event ini sudah pernah membuka akses premium, jangan potong kuota lagi
@@ -350,10 +338,12 @@ export class SubscriptionsService {
     const now = new Date();
     const qb = manager
       .createQueryBuilder(Subscription, 'sub')
+      .setLock('pessimistic_write')
       .where('sub.status = :status', { status: SubsStatus.ACTIVE })
       .andWhere('sub.endDate >= :now', { now })
       .andWhere('sub.remainingPremiumQuota > 0')
-      .orderBy('sub.endDate', 'ASC'); // Pakai paket yang paling cepat habis masa berlakunya dulu (misal PPE 24 jam)
+      .orderBy('sub.endDate', 'ASC') // Pakai paket yang paling cepat habis masa berlakunya dulu
+      .addOrderBy('sub.createdAt', 'ASC');
 
     if (organizerId) {
       qb.andWhere('(sub.organizerId = :organizerId OR sub.createdById = :userId)', {
@@ -371,6 +361,12 @@ export class SubscriptionsService {
 
     activeSub.usedPremiumQuota += 1;
     activeSub.remainingPremiumQuota = Math.max(0, activeSub.remainingPremiumQuota - 1);
+
+    // Otomatis nonaktifkan subscription jika kuota sudah habis (0)
+    if (activeSub.remainingPremiumQuota === 0) {
+      activeSub.status = SubsStatus.EXPIRED; // Sesuaikan jika ada enum SubsStatus.COMPLETED / DEPLETED
+    }
+
     event.isPremiumUnlocked = true;
 
     await manager.save(Subscription, activeSub);

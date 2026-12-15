@@ -640,6 +640,7 @@ export class EventRegistrationsService {
       additionalFacilities: event.additionalFacilities,
       matchRules: event.matchRules,
       isRegistrationLocked: event.isRegistrationLocked,
+      isPremiumUnlocked: event.isPremiumUnlocked,
       pricePerSlot: event.pricePerSlot,
       pricePerTeam: event.pricePerTeam,
       maxSlots: event.maxSlots,

@@ -68,4 +68,11 @@ export class GenerateScheduleDto {
   @IsOptional()
   @IsBoolean()
   includeThirdPlace?: boolean = false;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(8)
+  groupCount?: number = 1; // Default: 1 (single league), bisa 2 (Grup A-B), 4 (Grup A-D), dst.
 }

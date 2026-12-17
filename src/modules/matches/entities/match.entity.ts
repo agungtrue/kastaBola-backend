@@ -95,6 +95,9 @@ export class Match {
   @Column({ name: 'away_score', type: 'int', default: 0 })
   awayScore: number | null;
 
+  @Column({ name: 'group_name', type: 'varchar', length: 16, nullable: true })
+  groupName: string | null; // Contoh: "A", "B", "C", "D" (null jika single league / knockout)
+
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;
 

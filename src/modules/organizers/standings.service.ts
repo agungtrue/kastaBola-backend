@@ -341,29 +341,119 @@ export class StandingsService {
           order: { rank: 'ASC' },
         }));
 
-      const top4 = manualTop4Ids ? manualTop4Ids : standings.slice(0, 4).map((s) => s.teamId);
-
-      if (top4.length < 4) return;
-
       const matches = await manager.find(Match, {
         where: { eventId },
         order: { matchNumber: 'ASC' },
       });
 
-      const sf1 = matches.find((m) => (m.roundLabel || '').toUpperCase().includes('SEMIFINAL 1'));
-      const sf2 = matches.find((m) => (m.roundLabel || '').toUpperCase().includes('SEMIFINAL 2'));
+      // Jika EO meng-override manual Top 4 -> pakai perilaku lama
+      if (manualTop4Ids && manualTop4Ids.length === 4) {
+        const sf1 = matches.find((m) => (m.roundLabel || '').toUpperCase().includes('SEMIFINAL 1'));
+        const sf2 = matches.find((m) => (m.roundLabel || '').toUpperCase().includes('SEMIFINAL 2'));
 
-      // Jangan timpa Semifinal jika sudah mulai dimainkan (LIVE / FINISHED)
-      if (sf1 && sf1.status === 'SCHEDULED') {
-        sf1.homeTeamId = top4[0]; // Rank #1
-        sf1.awayTeamId = top4[3]; // Rank #4
-        await manager.save(Match, sf1);
+        if (sf1 && sf1.status === 'SCHEDULED') {
+          sf1.homeTeamId = manualTop4Ids[0];
+          sf1.awayTeamId = manualTop4Ids[3];
+          await manager.save(Match, sf1);
+        }
+
+        if (sf2 && sf2.status === 'SCHEDULED') {
+          sf2.homeTeamId = manualTop4Ids[1];
+          sf2.awayTeamId = manualTop4Ids[2];
+          await manager.save(Match, sf2);
+        }
+        return;
       }
 
-      if (sf2 && sf2.status === 'SCHEDULED') {
-        sf2.homeTeamId = top4[1]; // Rank #2
-        sf2.awayTeamId = top4[2]; // Rank #3
-        await manager.save(Match, sf2);
+      const groupMatches = matches.filter((m) => !this.isKnockoutMatch(m.roundLabel));
+
+      // Kelompokkan standings per grup berdasarkan groupName pada match fase grup
+      const groupNamesSet = new Set<string>();
+      for (const m of groupMatches) {
+        if (m.groupName) groupNamesSet.add(m.groupName);
+      }
+      const sortedGroupNames = Array.from(groupNamesSet).sort();
+
+      // Jika SINGLE GROUP (tidak ada groupName / hanya 1 grup) -> pakai logika Top 4 global
+      if (sortedGroupNames.length <= 1) {
+        const top4 = standings.slice(0, 4).map((s) => s.teamId);
+        if (top4.length < 4) return;
+
+        const sf1 = matches.find((m) => (m.roundLabel || '').toUpperCase().includes('SEMIFINAL 1'));
+        const sf2 = matches.find((m) => (m.roundLabel || '').toUpperCase().includes('SEMIFINAL 2'));
+
+        if (sf1 && sf1.status === 'SCHEDULED') {
+          sf1.homeTeamId = top4[0]; // Rank #1
+          sf1.awayTeamId = top4[3]; // Rank #4
+          await manager.save(Match, sf1);
+        }
+
+        if (sf2 && sf2.status === 'SCHEDULED') {
+          sf2.homeTeamId = top4[1]; // Rank #2
+          sf2.awayTeamId = top4[2]; // Rank #3
+          await manager.save(Match, sf2);
+        }
+        return;
+      }
+
+      // MULTI-GROUP (2 grup, 4 grup, dst.): susun klasemen per grup lalu cocokkan placeholder
+      const groupStandingsMap = new Map<string, EventStanding[]>();
+      for (const gName of sortedGroupNames) {
+        const teamIds = new Set<string>();
+        for (const m of groupMatches) {
+          if (m.groupName === gName) {
+            if (m.homeTeamId) teamIds.add(m.homeTeamId);
+            if (m.awayTeamId) teamIds.add(m.awayTeamId);
+          }
+        }
+
+        const gRows = standings
+          .filter((s) => teamIds.has(s.teamId))
+          .sort((a, b) => {
+            if (b.points !== a.points) return b.points - a.points;
+            if (b.goalDifference !== a.goalDifference) {
+              return b.goalDifference - a.goalDifference;
+            }
+            if (b.goalsFor !== a.goalsFor) return b.goalsFor - a.goalsFor;
+
+            const h2h = this.compareHeadToHead(a.teamId, b.teamId, groupMatches);
+            if (h2h !== 0) return h2h;
+
+            return a.seedOrder - b.seedOrder;
+          });
+
+        groupStandingsMap.set(gName, gRows);
+      }
+
+      const resolveTeamFromPlaceholder = (placeholder?: string | null): string | null => {
+        if (!placeholder) return null;
+        const text = placeholder.trim();
+
+        const juaraMatch = text.match(/^Juara Grup ([A-Z])$/i);
+        if (juaraMatch) {
+          return groupStandingsMap.get(juaraMatch[1].toUpperCase())?.[0]?.teamId ?? null;
+        }
+
+        const runnerUpMatch = text.match(/^Runner-up Grup ([A-Z])$/i);
+        if (runnerUpMatch) {
+          return groupStandingsMap.get(runnerUpMatch[1].toUpperCase())?.[1]?.teamId ?? null;
+        }
+
+        return null;
+      };
+
+      for (const m of matches) {
+        if (!this.isKnockoutMatch(m.roundLabel)) continue;
+        if (m.status !== 'SCHEDULED') continue;
+
+        const homeId = resolveTeamFromPlaceholder(m.homePlaceholder);
+        const awayId = resolveTeamFromPlaceholder(m.awayPlaceholder);
+
+        if (homeId || awayId) {
+          if (homeId) m.homeTeamId = homeId;
+          if (awayId) m.awayTeamId = awayId;
+          await manager.save(Match, m);
+        }
       }
     };
 
@@ -544,8 +634,6 @@ export class StandingsService {
       if (m.awayTeamId) liveTeamIds.add(m.awayTeamId);
     }
 
-    const qualificationSlots = knockoutMatches.length > 0 ? Math.min(4, standings.length) : 1;
-
     const isKnockoutSeeded = knockoutMatches.some(
       (m) => Boolean(m.homeTeamId) || Boolean(m.awayTeamId),
     );
@@ -591,6 +679,45 @@ export class StandingsService {
       };
     });
 
+    // Kelompokkan tim ke grup masing-masing berdasarkan groupName pada match fase grup
+    const groupNamesSet = new Set<string>();
+    for (const m of groupMatches) {
+      if (m.groupName) groupNamesSet.add(m.groupName);
+    }
+
+    const sortedGroupNames = Array.from(groupNamesSet).sort();
+    const groupCount = sortedGroupNames.length > 1 ? sortedGroupNames.length : 1;
+    const qualificationSlots =
+      knockoutMatches.length > 0 ? (groupCount > 1 ? 2 : Math.min(4, standings.length)) : 1;
+
+    const groupStandings =
+      sortedGroupNames.length > 1
+        ? sortedGroupNames.map((gName) => {
+            const gMatches = groupMatches.filter((m) => m.groupName === gName);
+            const teamIdsInGroup = new Set<string>();
+            for (const m of gMatches) {
+              if (m.homeTeamId) teamIdsInGroup.add(m.homeTeamId);
+              if (m.awayTeamId) teamIdsInGroup.add(m.awayTeamId);
+            }
+
+            const gRows = rows
+              .filter((r) => teamIdsInGroup.has(r.teamId))
+              .sort((a, b) => {
+                if (b.points !== a.points) return b.points - a.points;
+                if (b.goalDifference !== a.goalDifference)
+                  return b.goalDifference - a.goalDifference;
+                if (b.goalsFor !== a.goalsFor) return b.goalsFor - a.goalsFor;
+                return a.rank - b.rank;
+              })
+              .map((r, idx) => ({ ...r, rank: idx + 1 }));
+
+            return {
+              groupName: gName,
+              standings: gRows,
+            };
+          })
+        : undefined;
+
     return {
       eventId,
       hasStandings: rows.length > 0,
@@ -601,6 +728,7 @@ export class StandingsService {
         groupMatches.length > 0 && finishedGroupMatches.length === groupMatches.length,
       isKnockoutSeeded,
       standings: rows,
+      groupStandings,
     };
   }
 
@@ -991,10 +1119,7 @@ export class StandingsService {
 
     if (!event) return;
 
-    if (
-      latestMatchStatus === MatchStatus.LIVE &&
-      event.status === EventStatus.PUBLISHED
-    ) {
+    if (latestMatchStatus === MatchStatus.LIVE && event.status === EventStatus.PUBLISHED) {
       event.status = EventStatus.LIVE;
       await eventRepo.save(event);
       return;
@@ -1013,9 +1138,7 @@ export class StandingsService {
       const isAllCompleted =
         allMatches.length > 0 &&
         allMatches.every(
-          (m) =>
-            m.status === MatchStatus.FINISHED ||
-            m.status === MatchStatus.CANCELLED,
+          (m) => m.status === MatchStatus.FINISHED || m.status === MatchStatus.CANCELLED,
         );
 
       if (isAllCompleted) {

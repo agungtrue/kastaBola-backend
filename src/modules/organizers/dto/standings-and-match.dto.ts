@@ -84,4 +84,8 @@ export interface EventStandingsResponse {
   isGroupStageCompleted: boolean;
   isKnockoutSeeded: boolean;
   standings: StandingRowResponse[];
+  groupStandings?: {
+    groupName: string; // "A", "B", "C", "D"
+    standings: StandingRowResponse[];
+  }[];
 }

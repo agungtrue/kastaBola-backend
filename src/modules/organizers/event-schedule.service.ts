@@ -26,6 +26,7 @@ interface TeamSlot {
 interface RawPair {
   roundNumber: number;
   roundLabel: string;
+  groupName?: string | null;
   home: TeamSlot | null;
   away: TeamSlot | null;
   homePlaceholder?: string | null;
@@ -55,8 +56,8 @@ export class EventScheduleService {
     @InjectRepository(Match)
     private readonly matchRepository: Repository<Match>,
     private readonly dataSource: DataSource,
-    private readonly standingsService : StandingsService,
-    private readonly subscriptionService : SubscriptionsService
+    private readonly standingsService: StandingsService,
+    private readonly subscriptionService: SubscriptionsService,
   ) {}
 
   /**
@@ -72,7 +73,7 @@ export class EventScheduleService {
       throw new NotFoundException('Event tidak ditemukan.');
     }
 
-    await this.standingsService.propagateKnockoutWinners(eventId)
+    await this.standingsService.propagateKnockoutWinners(eventId);
 
     const matches = await this.matchRepository.find({
       where: { eventId },
@@ -106,11 +107,7 @@ export class EventScheduleService {
     };
   }
 
-  async updateEventDetails(
-    eventId: string,
-    userId: string,
-    dto: UpdateEventInfoDto,
-  ) {
+  async updateEventDetails(eventId: string, userId: string, dto: UpdateEventInfoDto) {
     const event = await this.eventRepository.findOne({
       where: { id: eventId },
     });
@@ -120,9 +117,7 @@ export class EventScheduleService {
     }
 
     if (event.createdById !== userId) {
-      throw new ForbiddenException(
-        'Anda tidak memiliki akses untuk mengubah event ini.',
-      );
+      throw new ForbiddenException('Anda tidak memiliki akses untuk mengubah event ini.');
     }
 
     if (event.includeReferee === false) event.refereeFee = 0;
@@ -139,7 +134,6 @@ export class EventScheduleService {
    */
   async generateScheduleDraft(eventId: string, dto: GenerateScheduleDto) {
     return this.dataSource.transaction(async (manager) => {
-
       const event = await manager.findOne(Event, {
         where: { id: eventId },
         lock: { mode: 'pessimistic_write' },
@@ -186,6 +180,7 @@ export class EventScheduleService {
           orderedTeams,
           dto.matchesPerTeam ?? 3,
           dto.includeThirdPlace ?? false,
+          dto.groupCount ?? 1,
         );
       } else {
         const isDouble = format === DrawFormat.DOUBLE_ROUND_ROBIN;
@@ -231,6 +226,7 @@ export class EventScheduleService {
           matchNumber: idx + 1,
           roundNumber: pair.roundNumber,
           roundLabel: pair.roundLabel,
+          groupName: pair.groupName ?? null,
           kickoffTime,
           startTime: startTimeStr,
           matchDuration,
@@ -591,96 +587,351 @@ export class EventScheduleService {
     teams: TeamSlot[],
     matchesPerTeam = 3,
     includeThirdPlace = false,
+    groupCount = 1,
   ): RawPair[] {
-    const count = teams.length;
+    const safeGroupCount = Math.max(1, Math.floor(groupCount));
 
-    if (count < 4) {
-      throw new BadRequestException(
-        'Format Klasemen + Top 4 Semifinal membutuhkan minimal 4 tim terkonfirmasi.',
-      );
-    }
+    // =========================================================================
+    // CASE 1: SINGLE GROUP (Perilaku lama tetap 100% utuh)
+    // =========================================================================
+    if (safeGroupCount === 1) {
+      const count = teams.length;
 
-    if (matchesPerTeam >= count) {
-      throw new BadRequestException(
-        `Jumlah main per tim (${matchesPerTeam}x) harus lebih kecil dari total peserta (${count} tim).`,
-      );
-    }
+      if (count < 4) {
+        throw new BadRequestException(
+          'Format Klasemen + Top 4 Semifinal membutuhkan minimal 4 tim terkonfirmasi.',
+        );
+      }
 
-    if ((count * matchesPerTeam) % 2 !== 0) {
-      throw new BadRequestException(
-        `Kombinasi ${count} tim dengan ${matchesPerTeam}x main menghasilkan jumlah laga ganjil dan tidak bisa dibagi rata. Gunakan jumlah tim genap (misal 6 atau 8 tim).`,
-      );
-    }
+      if (matchesPerTeam >= count) {
+        throw new BadRequestException(
+          `Jumlah main per tim (${matchesPerTeam}x) harus lebih kecil dari total peserta (${count} tim).`,
+        );
+      }
 
-    // 1. Bangun seluruh ronde Circle-Method dari tim yang sudah diacak, lalu ambil K ronde pertama
-    const working: (TeamSlot | null)[] = [...teams];
-    const totalPossibleRounds = working.length - 1;
-    const half = working.length / 2;
-    const pairs: RawPair[] = [];
+      if ((count * matchesPerTeam) % 2 !== 0) {
+        throw new BadRequestException(
+          `Kombinasi ${count} tim dengan ${matchesPerTeam}x main menghasilkan jumlah laga ganjil dan tidak bisa dibagi rata. Gunakan jumlah tim genap (misal 6 atau 8 tim).`,
+        );
+      }
 
-    for (let round = 0; round < Math.min(matchesPerTeam, totalPossibleRounds); round++) {
-      for (let i = 0; i < half; i++) {
-        const t1 = working[i];
-        const t2 = working[working.length - 1 - i];
-        if (!t1 || !t2) continue;
+      const working: (TeamSlot | null)[] = [...teams];
+      const totalPossibleRounds = working.length - 1;
+      const half = working.length / 2;
+      const pairs: RawPair[] = [];
 
-        const isEvenRound = round % 2 === 1;
+      for (let round = 0; round < Math.min(matchesPerTeam, totalPossibleRounds); round++) {
+        for (let i = 0; i < half; i++) {
+          const t1 = working[i];
+          const t2 = working[working.length - 1 - i];
+          if (!t1 || !t2) continue;
+
+          const isEvenRound = round % 2 === 1;
+          pairs.push({
+            roundNumber: round + 1,
+            roundLabel: `KLASEMEN • MATCHDAY ${round + 1}`,
+            groupName: null,
+            home: isEvenRound ? t2 : t1,
+            away: isEvenRound ? t1 : t2,
+          });
+        }
+
+        const last = working.pop()!;
+        working.splice(1, 0, last);
+      }
+
+      const sfRound = matchesPerTeam + 1;
+      const sf1MatchNumber = pairs.length + 1;
+      pairs.push({
+        roundNumber: sfRound,
+        roundLabel: 'SEMIFINAL 1',
+        home: null,
+        away: null,
+        homePlaceholder: 'Peringkat #1 Klasemen',
+        awayPlaceholder: 'Peringkat #4 Klasemen',
+      });
+
+      const sf2MatchNumber = pairs.length + 1;
+      pairs.push({
+        roundNumber: sfRound,
+        roundLabel: 'SEMIFINAL 2',
+        home: null,
+        away: null,
+        homePlaceholder: 'Peringkat #2 Klasemen',
+        awayPlaceholder: 'Peringkat #3 Klasemen',
+      });
+
+      const finalRound = sfRound + 1;
+      if (includeThirdPlace) {
         pairs.push({
-          roundNumber: round + 1,
-          roundLabel: `KLASEMEN • MATCHDAY ${round + 1}`,
-          home: isEvenRound ? t2 : t1,
-          away: isEvenRound ? t1 : t2,
+          roundNumber: finalRound,
+          roundLabel: 'PEREBUTAN JUARA 3',
+          home: null,
+          away: null,
+          homePlaceholder: `Kalah Match #${sf1MatchNumber}`,
+          awayPlaceholder: `Kalah Match #${sf2MatchNumber}`,
         });
       }
 
-      const last = working.pop()!;
-      working.splice(1, 0, last);
-    }
-
-    // 2. Tambahkan 2 Laga Semifinal (Top 4 Klasemen)
-    const sfRound = matchesPerTeam + 1;
-    const sf1MatchNumber = pairs.length + 1;
-    pairs.push({
-      roundNumber: sfRound,
-      roundLabel: 'SEMIFINAL 1',
-      home: null,
-      away: null,
-      homePlaceholder: 'Peringkat #1 Klasemen',
-      awayPlaceholder: 'Peringkat #4 Klasemen',
-    });
-
-    const sf2MatchNumber = pairs.length + 1;
-    pairs.push({
-      roundNumber: sfRound,
-      roundLabel: 'SEMIFINAL 2',
-      home: null,
-      away: null,
-      homePlaceholder: 'Peringkat #2 Klasemen',
-      awayPlaceholder: 'Peringkat #3 Klasemen',
-    });
-
-    // 3. Opsional: Perebutan Juara 3 (Default false -> Juara 3 Bersama)
-    const finalRound = sfRound + 1;
-    if (includeThirdPlace) {
       pairs.push({
         roundNumber: finalRound,
-        roundLabel: 'PEREBUTAN JUARA 3',
+        roundLabel: 'FINAL',
         home: null,
         away: null,
-        homePlaceholder: `Kalah Match #${sf1MatchNumber}`,
-        awayPlaceholder: `Kalah Match #${sf2MatchNumber}`,
+        homePlaceholder: `Pemenang Match #${sf1MatchNumber}`,
+        awayPlaceholder: `Pemenang Match #${sf2MatchNumber}`,
       });
+
+      return pairs;
     }
 
-    // 4. Laga Final
-    pairs.push({
-      roundNumber: finalRound,
-      roundLabel: 'FINAL',
-      home: null,
-      away: null,
-      homePlaceholder: `Pemenang Match #${sf1MatchNumber}`,
-      awayPlaceholder: `Pemenang Match #${sf2MatchNumber}`,
+    // =========================================================================
+    // CASE 2: MULTI-GROUP (2, 3, 4+ Grup seperti Liga Champions)
+    // =========================================================================
+    if (teams.length < safeGroupCount * 2) {
+      throw new BadRequestException(
+        `Minimal dibutuhkan ${safeGroupCount * 2} tim terkonfirmasi untuk membagi menjadi ${safeGroupCount} grup.`,
+      );
+    }
+
+    // Bagi tim merata ke Grup A, B, C, D, ...
+    const groups: { code: string; teams: TeamSlot[] }[] = Array.from(
+      { length: safeGroupCount },
+      (_, i) => ({
+        code: String.fromCharCode(65 + i),
+        teams: [],
+      }),
+    );
+    teams.forEach((team, idx) => {
+      groups[idx % safeGroupCount].teams.push(team);
     });
+
+    // Bangun laga per grup dengan Circle-Method (support jumlah tim ganjil di dalam grup via BYE = null)
+    const matchesByRound = new Map<number, RawPair[]>();
+    let maxGroupRound = 0;
+
+    for (const group of groups) {
+      const working: (TeamSlot | null)[] = [...group.teams];
+      if (working.length % 2 === 1) {
+        working.push(null); // Slot BYE jika jumlah tim di grup ganjil
+      }
+
+      const totalPossibleRounds = working.length - 1;
+      const roundsToGenerate = Math.min(matchesPerTeam, totalPossibleRounds);
+      const half = working.length / 2;
+
+      for (let round = 0; round < roundsToGenerate; round++) {
+        const roundNum = round + 1;
+        if (!matchesByRound.has(roundNum)) {
+          matchesByRound.set(roundNum, []);
+        }
+
+        for (let i = 0; i < half; i++) {
+          const t1 = working[i];
+          const t2 = working[working.length - 1 - i];
+          if (!t1 || !t2) continue;
+
+          const isEvenRound = round % 2 === 1;
+          matchesByRound.get(roundNum)!.push({
+            roundNumber: roundNum,
+            roundLabel: `GRUP ${group.code} • MATCHDAY ${roundNum}`,
+            groupName: group.code,
+            home: isEvenRound ? t2 : t1,
+            away: isEvenRound ? t1 : t2,
+          });
+        }
+
+        if (roundNum > maxGroupRound) {
+          maxGroupRound = roundNum;
+        }
+
+        const last = working.pop()!;
+        working.splice(1, 0, last);
+      }
+    }
+
+    // Susun berurutan per Matchday (MD1 semua grup -> MD2 semua grup -> dst)
+    const pairs: RawPair[] = [];
+    for (let r = 1; r <= maxGroupRound; r++) {
+      pairs.push(...(matchesByRound.get(r) ?? []));
+    }
+
+    // Tambahkan Fase Gugur (Knockout) berdasarkan jumlah grup
+    let currentRound = maxGroupRound + 1;
+    const startMatchNum = pairs.length + 1;
+
+    if (safeGroupCount === 2) {
+      const sf1 = startMatchNum;
+      const sf2 = startMatchNum + 1;
+
+      pairs.push(
+        {
+          roundNumber: currentRound,
+          roundLabel: 'SEMIFINAL 1',
+          home: null,
+          away: null,
+          homePlaceholder: 'Juara Grup A',
+          awayPlaceholder: 'Runner-up Grup B',
+        },
+        {
+          roundNumber: currentRound,
+          roundLabel: 'SEMIFINAL 2',
+          home: null,
+          away: null,
+          homePlaceholder: 'Juara Grup B',
+          awayPlaceholder: 'Runner-up Grup A',
+        },
+      );
+
+      currentRound += 1;
+      if (includeThirdPlace) {
+        pairs.push({
+          roundNumber: currentRound,
+          roundLabel: 'PEREBUTAN JUARA 3',
+          home: null,
+          away: null,
+          homePlaceholder: `Kalah Match #${sf1}`,
+          awayPlaceholder: `Kalah Match #${sf2}`,
+        });
+      }
+
+      pairs.push({
+        roundNumber: currentRound,
+        roundLabel: 'FINAL',
+        home: null,
+        away: null,
+        homePlaceholder: `Pemenang Match #${sf1}`,
+        awayPlaceholder: `Pemenang Match #${sf2}`,
+      });
+    } else if (safeGroupCount === 4) {
+      const qf1 = startMatchNum;
+      const qf2 = startMatchNum + 1;
+      const qf3 = startMatchNum + 2;
+      const qf4 = startMatchNum + 3;
+
+      pairs.push(
+        {
+          roundNumber: currentRound,
+          roundLabel: 'PEREMPAT FINAL 1',
+          home: null,
+          away: null,
+          homePlaceholder: 'Juara Grup A',
+          awayPlaceholder: 'Runner-up Grup B',
+        },
+        {
+          roundNumber: currentRound,
+          roundLabel: 'PEREMPAT FINAL 2',
+          home: null,
+          away: null,
+          homePlaceholder: 'Juara Grup C',
+          awayPlaceholder: 'Runner-up Grup D',
+        },
+        {
+          roundNumber: currentRound,
+          roundLabel: 'PEREMPAT FINAL 3',
+          home: null,
+          away: null,
+          homePlaceholder: 'Juara Grup B',
+          awayPlaceholder: 'Runner-up Grup A',
+        },
+        {
+          roundNumber: currentRound,
+          roundLabel: 'PEREMPAT FINAL 4',
+          home: null,
+          away: null,
+          homePlaceholder: 'Juara Grup D',
+          awayPlaceholder: 'Runner-up Grup C',
+        },
+      );
+
+      currentRound += 1;
+      const sf1 = startMatchNum + 4;
+      const sf2 = startMatchNum + 5;
+
+      pairs.push(
+        {
+          roundNumber: currentRound,
+          roundLabel: 'SEMIFINAL 1',
+          home: null,
+          away: null,
+          homePlaceholder: `Pemenang Match #${qf1}`,
+          awayPlaceholder: `Pemenang Match #${qf2}`,
+        },
+        {
+          roundNumber: currentRound,
+          roundLabel: 'SEMIFINAL 2',
+          home: null,
+          away: null,
+          homePlaceholder: `Pemenang Match #${qf3}`,
+          awayPlaceholder: `Pemenang Match #${qf4}`,
+        },
+      );
+
+      currentRound += 1;
+      if (includeThirdPlace) {
+        pairs.push({
+          roundNumber: currentRound,
+          roundLabel: 'PEREBUTAN JUARA 3',
+          home: null,
+          away: null,
+          homePlaceholder: `Kalah Match #${sf1}`,
+          awayPlaceholder: `Kalah Match #${sf2}`,
+        });
+      }
+
+      pairs.push({
+        roundNumber: currentRound,
+        roundLabel: 'FINAL',
+        home: null,
+        away: null,
+        homePlaceholder: `Pemenang Match #${sf1}`,
+        awayPlaceholder: `Pemenang Match #${sf2}`,
+      });
+    } else {
+      // 3 grup / >4 grup
+      const sf1 = startMatchNum;
+      const sf2 = startMatchNum + 1;
+
+      pairs.push(
+        {
+          roundNumber: currentRound,
+          roundLabel: 'SEMIFINAL 1',
+          home: null,
+          away: null,
+          homePlaceholder: 'Juara Grup A',
+          awayPlaceholder: 'Runner-up Terbaik',
+        },
+        {
+          roundNumber: currentRound,
+          roundLabel: 'SEMIFINAL 2',
+          home: null,
+          away: null,
+          homePlaceholder: 'Juara Grup B',
+          awayPlaceholder: 'Juara Grup C',
+        },
+      );
+
+      currentRound += 1;
+      if (includeThirdPlace) {
+        pairs.push({
+          roundNumber: currentRound,
+          roundLabel: 'PEREBUTAN JUARA 3',
+          home: null,
+          away: null,
+          homePlaceholder: `Kalah Match #${sf1}`,
+          awayPlaceholder: `Kalah Match #${sf2}`,
+        });
+      }
+
+      pairs.push({
+        roundNumber: currentRound,
+        roundLabel: 'FINAL',
+        home: null,
+        away: null,
+        homePlaceholder: `Pemenang Match #${sf1}`,
+        awayPlaceholder: `Pemenang Match #${sf2}`,
+      });
+    }
 
     return pairs;
   }

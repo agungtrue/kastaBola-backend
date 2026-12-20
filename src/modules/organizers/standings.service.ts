@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
 import { EventStanding } from '../organizers/entities/event-standing.entity.js';
 import { Event } from '../organizers/entities/event.entity.js';
 import { Match } from '../matches/entities/match.entity.js';
@@ -13,7 +13,12 @@ import {
   EventRegistration,
   RegistrationStatus,
 } from '../organizers/entities/event-registration.entity.js';
-import { EventStatus, MatchStatus } from '../../common/enums/identity.enum.js';
+import {
+  EventStatus,
+  MatchEventType,
+  MatchStatus,
+  TeamSide,
+} from '../../common/enums/identity.enum.js';
 import {
   EventStandingsResponse,
   MatchSide,
@@ -25,6 +30,7 @@ import {
   KnockoutChampionDto,
   KnockoutMatchNodeDto,
 } from './dto/knockout-bracket.dto.js';
+import { MatchEvent } from '../matches/entities/match-event.entity.js';
 
 const KNOCKOUT_KEYWORDS = [
   'SEMIFINAL',
@@ -47,6 +53,8 @@ export class StandingsService {
     private readonly matchRepo: Repository<Match>,
     @InjectRepository(EventRegistration)
     private readonly registrationRepo: Repository<EventRegistration>,
+    @InjectRepository(MatchEvent)
+    private readonly matchEventRepo: Repository<MatchEvent>,
   ) {}
 
   isKnockoutMatch(roundLabel?: string | null): boolean {
@@ -186,13 +194,72 @@ export class StandingsService {
         }
       }
 
+      // Simpan skor sebelum diubah untuk menghitung selisih (delta)
+      const prevHomeScore = match.homeScore ?? 0;
+      const prevAwayScore = match.awayScore ?? 0;
+
       match.status = dto.status;
       if (dto.status === MatchStatus.SCHEDULED) {
         match.homeScore = null;
         match.awayScore = null;
+
+        // Jika di-reset ke SCHEDULED, bersihkan log gol anonim (scorerPlayerId = null)
+        // supaya tidak meninggalkan skor hantu
+        await manager.delete(MatchEvent, {
+          matchId,
+          type: MatchEventType.GOAL,
+          scorerPlayerId: IsNull(),
+        });
       } else {
         match.homeScore = homeScore;
         match.awayScore = awayScore;
+
+        // Sinkronisasi delta gol HOME & AWAY ke tabel match_events
+        const sides: { side: TeamSide; prev: number; next: number }[] = [
+          { side: TeamSide.HOME, prev: prevHomeScore, next: homeScore },
+          { side: TeamSide.AWAY, prev: prevAwayScore, next: awayScore },
+        ];
+
+        const currentMinute = this.getCurrentMatchMinute(match);
+
+        for (const s of sides) {
+          const delta = s.next - s.prev;
+
+          if (delta > 0) {
+            // Skor naik via Skor Cepat -> tambahkan GOAL tanpa scorerPlayerId
+            const anonGoals = Array.from({ length: delta }, () =>
+              manager.create(MatchEvent, {
+                matchId,
+                teamSide: s.side,
+                minute: currentMinute,
+                type: MatchEventType.GOAL,
+                cardType: null,
+                scorerPlayerId: null,
+                assistPlayerId: null,
+                targetPlayerId: null,
+              }),
+            );
+            await manager.save(MatchEvent, anonGoals);
+          } else if (delta < 0) {
+            // Skor turun via Skor Cepat -> hapus GOAL anonim (scorerPlayerId IS NULL) terlebih dahulu
+            // agar gol yang sudah dicatat dengan nama pemain di Match Engine tetap aman
+            const toRemoveCount = Math.abs(delta);
+            const anonEvents = await manager.find(MatchEvent, {
+              where: {
+                matchId,
+                teamSide: s.side,
+                type: MatchEventType.GOAL,
+                scorerPlayerId: IsNull(),
+              },
+              order: { createdAt: 'DESC' },
+              take: toRemoveCount,
+            });
+
+            if (anonEvents.length > 0) {
+              await manager.remove(MatchEvent, anonEvents);
+            }
+          }
+        }
       }
 
       await manager.save(Match, match);
@@ -1147,4 +1214,13 @@ export class StandingsService {
       }
     }
   }
+
+  getCurrentMatchMinute = (m: Match): number => {
+    let totalSeconds = m.elapsedSecondsBeforePause ?? 0;
+    if (m.periodStartedAt) {
+      totalSeconds += Math.max(0, Math.floor((Date.now() - m.periodStartedAt.getTime()) / 1000));
+    }
+    if (totalSeconds === 0) return 0;
+    return Math.max(1, Math.floor(totalSeconds / 60) + 1);
+  };
 }

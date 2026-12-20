@@ -183,8 +183,11 @@ export class EventScheduleService {
           dto.groupCount ?? 1,
         );
       } else {
-        const isDouble = format === DrawFormat.DOUBLE_ROUND_ROBIN;
-        rawPairs = this.buildRoundRobinPairs(orderedTeams, isDouble);
+        const rounds =
+          format === DrawFormat.DOUBLE_ROUND_ROBIN
+            ? Math.max(2, dto.rounds ?? 2)
+            : Math.max(1, dto.rounds ?? 1);
+        rawPairs = this.buildRoundRobinPairs(orderedTeams, rounds);
       }
 
       // Resolusi parameter waktu sewa & konfigurasi lapangan
@@ -457,7 +460,7 @@ export class EventScheduleService {
     return DrawFormat.ROUND_ROBIN;
   }
 
-  private buildRoundRobinPairs(teams: TeamSlot[], isDoubleRoundRobin: boolean): RawPair[] {
+  private buildRoundRobinPairs(teams: TeamSlot[], rounds = 1): RawPair[] {
     const list: (TeamSlot | null)[] = [...teams];
     if (list.length % 2 !== 0) {
       list.push(null);
@@ -465,11 +468,16 @@ export class EventScheduleService {
 
     const totalRounds = list.length - 1;
     const half = list.length / 2;
-    const pairs: RawPair[] = [];
+    const firstLegPairs: RawPair[] = [];
     const working = [...list];
 
     for (let round = 0; round < totalRounds; round++) {
-      const roundLabel = teams.length === 2 ? 'EXHIBITION MATCH' : `PUTARAN ${round + 1}`;
+      const roundLabel =
+        teams.length === 2
+          ? 'EXHIBITION MATCH'
+          : rounds > 1
+            ? `LEG 1 • MATCHDAY ${round + 1}`
+            : `PUTARAN ${round + 1}`;
 
       for (let i = 0; i < half; i++) {
         const t1 = working[i];
@@ -477,7 +485,7 @@ export class EventScheduleService {
         if (!t1 || !t2) continue;
 
         const isEvenRound = round % 2 === 1;
-        pairs.push({
+        firstLegPairs.push({
           roundNumber: round + 1,
           roundLabel,
           home: isEvenRound ? t2 : t1,
@@ -489,15 +497,19 @@ export class EventScheduleService {
       working.splice(1, 0, last);
     }
 
-    if (isDoubleRoundRobin) {
-      const secondLegStartRound = totalRounds;
-      const firstLegSnapshot = [...pairs];
-      for (const p of firstLegSnapshot) {
+    const pairs: RawPair[] = [...firstLegPairs];
+
+    // Gandakan untuk Leg 2, Leg 3, dst. sesuai jumlah `rounds`
+    for (let leg = 2; leg <= rounds; leg++) {
+      const legStartRound = totalRounds * (leg - 1);
+      const shouldSwapHomeAway = leg % 2 === 0; // Leg genap (2, 4) tukar Home & Away
+
+      for (const p of firstLegPairs) {
         pairs.push({
-          roundNumber: secondLegStartRound + p.roundNumber,
-          roundLabel: `LEG 2 • MATCHDAY ${p.roundNumber}`,
-          home: p.away,
-          away: p.home,
+          roundNumber: legStartRound + p.roundNumber,
+          roundLabel: `LEG ${leg} • MATCHDAY ${p.roundNumber}`,
+          home: shouldSwapHomeAway ? p.away : p.home,
+          away: shouldSwapHomeAway ? p.home : p.away,
         });
       }
     }

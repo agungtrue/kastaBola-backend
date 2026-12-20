@@ -18,6 +18,13 @@ export class GenerateScheduleDto {
   @IsOptional()
   @Type(() => Number)
   @IsInt()
+  @Min(1)
+  @Max(4)
+  rounds?: number = 1; // Jumlah putaran/leg untuk format Round-Robin (1x, 2x, 3x ketemu)
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
   @Min(30)
   @Max(720)
   rentalDurationMinutes?: number;

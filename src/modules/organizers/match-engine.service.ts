@@ -264,11 +264,13 @@ export class MatchEngineService {
         homeTeamName: match.homeTeam?.name ?? match.homePlaceholder ?? 'TBD',
         homeTeamSlug: getSlugOrId(match.homeTeam),
         homeTeamLogo: match.homeTeam?.logoUrl ?? null,
+        homeTeamType: match.homeTeam?.teamType ?? null,
         homeScore: match.homeScore ?? null,
         awayTeamId: match.awayTeamId,
         awayTeamName: match.awayTeam?.name ?? match.awayPlaceholder ?? 'TBD',
         awayTeamSlug: getSlugOrId(match.awayTeam),
         awayTeamLogo: match.awayTeam?.logoUrl ?? null,
+        awayTeamType: match.awayTeam?.teamType ?? null,
         awayScore: match.awayScore ?? null,
       },
       homeLineup: lineups.filter((l) => l.teamId === match.homeTeamId).map(mapLineup),
@@ -301,7 +303,7 @@ export class MatchEngineService {
     userId: string,
     dto: SaveMatchLineupsDto,
   ) {
-    return this.dataSource.transaction(async (manager) => {
+    await this.dataSource.transaction(async (manager) => {
       await this.assertEventOwner(eventId, userId, manager);
 
       // Validasi status fitur premium pada event (return 403 jika belum aktif)
@@ -369,8 +371,9 @@ export class MatchEngineService {
       );
 
       await manager.save(MatchLineup, rows);
-      return this.getMatchEngineState(eventId, matchId);
     });
+
+    return this.getMatchEngineState(eventId, matchId);
   }
 
   /**
@@ -382,7 +385,7 @@ export class MatchEngineService {
     userId: string,
     dto: UpdateMatchPeriodDto,
   ) {
-    return this.dataSource.transaction(async (manager) => {
+    await this.dataSource.transaction(async (manager) => {
       const event = await this.assertEventOwner(eventId, userId, manager);
 
       if (!event.isPremiumUnlocked) {
@@ -469,8 +472,9 @@ export class MatchEngineService {
       // Sinkronkan status Event induk (PUBLISHED -> LIVE -> COMPLETED)
       await this.standingsService.syncParentEventStatus(event, match.status, manager);
 
-      return this.getMatchEngineState(eventId, matchId);
     });
+
+    return this.getMatchEngineState(eventId, matchId);
   }
 
   /**
@@ -482,7 +486,7 @@ export class MatchEngineService {
     userId: string,
     dto: CreateMatchEventDto,
   ) {
-    return this.dataSource.transaction(async (manager) => {
+    await this.dataSource.transaction(async (manager) => {
       const event = await this.assertEventOwner(eventId, userId, manager);
 
       if (!event.isPremiumUnlocked) {
@@ -541,15 +545,16 @@ export class MatchEngineService {
       // Sinkronkan status Event induk jika laga otomatis dimulai lewat 1-tap event
       await this.standingsService.syncParentEventStatus(event, match.status, manager);
 
-      return this.getMatchEngineState(eventId, matchId);
     });
+
+    return this.getMatchEngineState(eventId, matchId);
   }
 
   /**
    * 1-Tap Undo: Hapus kejadian terbaru pada pertandingan ini.
    */
   async undoLastMatchEvent(eventId: string, matchId: string, userId: string) {
-    return this.dataSource.transaction(async (manager) => {
+    await this.dataSource.transaction(async (manager) => {
       await this.assertEventOwner(eventId, userId, manager);
 
       const match = await manager.findOne(Match, {
@@ -571,15 +576,16 @@ export class MatchEngineService {
 
       await manager.remove(MatchEvent, lastEvent);
       await this.syncScoreFromEvents(eventId, match, manager);
-      return this.getMatchEngineState(eventId, matchId);
     });
+
+    return this.getMatchEngineState(eventId, matchId);
   }
 
   /**
    * Hapus 1 log kejadian spesifik dari timeline pertandingan.
    */
   async deleteMatchEvent(eventId: string, matchId: string, eventLogId: string, userId: string) {
-    return this.dataSource.transaction(async (manager) => {
+    await this.dataSource.transaction(async (manager) => {
       await this.assertEventOwner(eventId, userId, manager);
 
       const match = await manager.findOne(Match, {
@@ -599,8 +605,9 @@ export class MatchEngineService {
 
       await manager.remove(MatchEvent, targetEvent);
       await this.syncScoreFromEvents(eventId, match, manager);
-      return this.getMatchEngineState(eventId, matchId);
     });
+
+    return this.getMatchEngineState(eventId, matchId);
   }
 
   /**

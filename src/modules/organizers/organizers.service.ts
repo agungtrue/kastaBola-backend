@@ -82,12 +82,26 @@ export class OrganizersService {
       throw new ForbiddenException('Kamu tidak memiliki hak akses mengelola EO ini.');
     }
 
+    const baseSlug = generateSlug(dto.title);
+
+    // Cek apakah slug atau nama event sudah digunakan oleh event lain
+    const existingEvent = await this.eventRepository.findOne({
+      where: [{ slug: baseSlug }, { title: dto.title.trim() }],
+    });
+
+    if (existingEvent) {
+      throw new ConflictException(
+        `Nama event "${dto.title.trim()}" sudah digunakan. Silakan gunakan nama lain.`,
+      );
+    }
+
     const event = this.eventRepository.create({
       ...dto,
+      title: dto.title.trim(),
       organizerId,
       createdById: ownerId,
       filledSlots: 0,
-      slug: generateSlug(dto.title),
+      slug: baseSlug,
     });
 
     if (event.includeReferee === false) event.refereeFee = 0;

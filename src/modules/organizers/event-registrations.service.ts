@@ -451,15 +451,15 @@ export class EventRegistrationsService {
       throw new NotFoundException('Event tidak ditemukan.');
     }
 
-    if (
-      event.status !== EventStatus.DRAFT &&
-      event.status !== EventStatus.PUBLISHED
-    ) {
+    if (event.status !== EventStatus.DRAFT && event.status !== EventStatus.PUBLISHED) {
       throw new BadRequestException(
         'Event yang sudah berlangsung, selesai, atau dibatalkan tidak dapat dibatalkan lagi.',
       );
     }
 
+    const suffix = Date.now();
+    event.title = `${event.title} (Cancelled)`;
+    event.slug = `${event.slug}-cancelled-${suffix}`;
     event.status = EventStatus.CANCELLED;
     event.isRegistrationLocked = true;
 

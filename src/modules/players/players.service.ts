@@ -728,9 +728,11 @@ export class PlayersService {
           'homeTeam.name AS "homeTeamName"',
           'homeTeam.publicSlug AS "homeTeamSlug"',
           'homeTeam.logoUrl AS "homeTeamLogo"',
+          'homeTeam.teamType AS "homeTeamType"',
           'awayTeam.name AS "awayTeamName"',
           'awayTeam.publicSlug AS "awayTeamSlug"',
           'awayTeam.logoUrl AS "awayTeamLogo"',
+          'awayTeam.teamType AS "awayTeamType"',
           'myLineup.teamId AS "lineupTeamId"',
         ])
         .where(validMatchFilter, queryParams)
@@ -898,9 +900,11 @@ export class PlayersService {
         homeTeamName: m.homeTeamName ?? m.homePlaceholder ?? 'HOME',
         homeTeamSlug: m.homeTeamSlug ?? null,
         homeTeamLogo: m.homeTeamLogo ?? null,
+        homeTeamType: m.homeTeamType ?? null,
         awayTeamName: m.awayTeamName ?? m.awayPlaceholder ?? 'AWAY',
         awayTeamSlug: m.awayTeamSlug ?? null,
         awayTeamLogo: m.awayTeamLogo ?? null,
+        awayTeamType: m.awayTeamType ?? null,
         homeScore,
         awayScore,
         result,

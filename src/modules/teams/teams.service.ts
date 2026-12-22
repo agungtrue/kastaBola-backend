@@ -812,7 +812,7 @@ export class TeamsService {
     // PILAR 1: Relasi utama & kolom esensial saja
     const team = await this.teamRepository.findOne({
       where: { publicSlug: slug },
-      select: { id: true, name: true, shortCode: true, logoUrl: true, publicSlug: true },
+      select: { id: true, name: true, shortCode: true, logoUrl: true, publicSlug: true, teamType: true },
     });
 
     if (!team) {
@@ -980,6 +980,7 @@ export class TeamsService {
             shortCode: opponentEntity?.shortCode || 'OPP',
             logoUrl: opponentEntity?.logoUrl ?? null,
             publicSlug: opponentEntity?.publicSlug ?? null,
+            teamType: opponentEntity?.teamType ?? null,
           },
           event: match.event
             ? {

@@ -731,6 +731,7 @@ export class StandingsService {
         teamName: s.team?.name ?? 'Tim',
         teamSlug: s.team?.publicSlug ?? null,
         teamLogoUrl: s.team?.logoUrl ?? null,
+        teamType: s.team?.teamType ?? null,
         played: s.played,
         won: s.won,
         drawn: s.drawn,

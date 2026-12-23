@@ -1,19 +1,37 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
+import * as webPush from 'web-push';
 import { TeamPlayer } from '../players/entities/team_players.entity.js';
 import { Player } from '../players/entities/player.entity.js';
 import { Team } from '../teams/entities/team.entity.js';
-import { EventRegistration, RegistrationStatus } from '../organizers/entities/event-registration.entity.js';
+import {
+  EventRegistration,
+  RegistrationStatus,
+} from '../organizers/entities/event-registration.entity.js';
 import { EventStatus, TeamPlayerRole, TeamPlayerStatus } from '../../common/enums/identity.enum.js';
+import { PushSubscription } from './entities/push-subscription.entity.js';
+import { SubscribePushDto } from './dto/push-subscription.dto.js';
 
 export type PendingActionType =
-  | 'TEAM_INVITE_PLAYER'   // Tim mengundang user (sebagai pemain)
-  | 'TEAM_JOIN_REQUEST'    // Pemain meminta bergabung ke tim (user sebagai kapten/owner)
-  | 'EVENT_INVITE_TEAM';   // EO mengundang tim ke event (user sebagai kapten/owner)
+  | 'TEAM_INVITE_PLAYER' // Tim mengundang user (sebagai pemain)
+  | 'TEAM_JOIN_REQUEST' // Pemain meminta bergabung ke tim (user sebagai kapten/owner)
+  | 'EVENT_INVITE_TEAM'; // EO mengundang tim ke event (user sebagai kapten/owner)
+
+export interface PushPayload {
+  title: string;
+  body: string;
+  url?: string;
+  icon?: string;
+  tag?: string;
+  data?: Record<string, any>;
+}
 
 @Injectable()
-export class NotificationsService {
+export class NotificationsService implements OnModuleInit {
+  private readonly logger = new Logger(NotificationsService.name);
+  private pushEnabled = false;
+
   constructor(
     @InjectRepository(Player)
     private readonly playerRepository: Repository<Player>,
@@ -23,7 +41,149 @@ export class NotificationsService {
     private readonly teamPlayerRepository: Repository<TeamPlayer>,
     @InjectRepository(EventRegistration)
     private readonly registrationRepository: Repository<EventRegistration>,
+    @InjectRepository(PushSubscription)
+    private readonly pushSubscriptionRepository: Repository<PushSubscription>,
   ) {}
+
+  onModuleInit() {
+    const publicKey = process.env.VAPID_PUBLIC_KEY;
+    const privateKey = process.env.VAPID_PRIVATE_KEY;
+    const subject = process.env.VAPID_SUBJECT || 'mailto:admin@kastabola.id';
+
+    if (publicKey && privateKey) {
+      webPush.setVapidDetails(subject, publicKey, privateKey);
+      this.pushEnabled = true;
+      this.logger.log('Web Push VAPID initialized successfully');
+    } else {
+      this.logger.warn('VAPID keys not found in env. Web Push is disabled.');
+    }
+  }
+
+  getVapidPublicKey() {
+    return {
+      publicKey: process.env.VAPID_PUBLIC_KEY ?? null,
+    };
+  }
+
+  async subscribePush(customerId: string, dto: SubscribePushDto, userAgent?: string) {
+    const existing = await this.pushSubscriptionRepository.findOne({
+      where: { endpoint: dto.endpoint },
+    });
+
+    if (existing) {
+      existing.customerId = customerId;
+      existing.p256dh = dto.keys.p256dh;
+      existing.auth = dto.keys.auth;
+      existing.userAgent = dto.userAgent ?? userAgent ?? existing.userAgent;
+      existing.isActive = true;
+      await this.pushSubscriptionRepository.save(existing);
+      return { success: true, id: existing.id };
+    }
+
+    const created = this.pushSubscriptionRepository.create({
+      customerId,
+      endpoint: dto.endpoint,
+      p256dh: dto.keys.p256dh,
+      auth: dto.keys.auth,
+      userAgent: dto.userAgent ?? userAgent ?? null,
+      isActive: true,
+    });
+
+    const saved = await this.pushSubscriptionRepository.save(created);
+    return { success: true, id: saved.id };
+  }
+
+  async unsubscribePush(customerId: string, endpoint: string) {
+    await this.pushSubscriptionRepository.delete({
+      customerId,
+      endpoint,
+    });
+    return { success: true };
+  }
+
+  async sendPushToCustomer(customerId: string, payload: PushPayload) {
+    if (!this.pushEnabled || !customerId) return;
+
+    const subscriptions = await this.pushSubscriptionRepository.find({
+      where: { customerId, isActive: true },
+    });
+
+    if (subscriptions.length === 0) return;
+
+    const body = JSON.stringify({
+      title: payload.title,
+      body: payload.body,
+      icon: payload.icon ?? '/icons/icon-192x192.png',
+      badge: '/icons/icon-192x192.png',
+      tag: payload.tag,
+      url: payload.url ?? '/',
+      data: payload.data ?? {},
+    });
+
+    await Promise.allSettled(
+      subscriptions.map(async (sub) => {
+        try {
+          const res = await webPush.sendNotification(
+            {
+              endpoint: sub.endpoint,
+              keys: {
+                p256dh: sub.p256dh,
+                auth: sub.auth,
+              },
+            },
+            body,
+          );
+          this.logger.log(`Push sent to ${sub.id} - status: ${res.statusCode}`);
+        } catch (err: any) {
+          // 404 / 410 berarti subscription sudah tidak valid di browser/device tersebut
+          if (err?.statusCode === 404 || err?.statusCode === 410) {
+            await this.pushSubscriptionRepository.delete({ id: sub.id });
+            this.logger.debug(`Removed expired push subscription: ${sub.id}`);
+          } else {
+            this.logger.warn(`Failed to send push to ${sub.id}: ${err?.message || err}`);
+          }
+        }
+      }),
+    );
+  }
+
+  /**
+   * Helper untuk kirim notif ke semua pengelola tim (Owner, Creator, & Kapten aktif)
+   */
+  async sendPushToTeamManagers(teamId: string, payload: PushPayload, excludeCustomerId?: string) {
+    const team = await this.teamRepository.findOne({
+      where: { id: teamId },
+      select: { id: true, ownerId: true, createdById: true },
+    });
+
+    if (!team) return;
+
+    const captainRows = await this.teamPlayerRepository.find({
+      where: {
+        teamId,
+        role: TeamPlayerRole.CAPTAIN,
+        isActive: true,
+      },
+      relations: { player: true },
+    });
+
+    const targetIds = new Set<string>();
+    if (team.ownerId) targetIds.add(team.ownerId);
+    if (team.createdById) targetIds.add(team.createdById);
+    for (const row of captainRows) {
+      if (row.player?.customerId) {
+        targetIds.add(row.player.customerId);
+      }
+    }
+
+    if (excludeCustomerId) {
+      targetIds.delete(excludeCustomerId);
+    }
+
+    await Promise.allSettled(
+      Array.from(targetIds).map((cid) => this.sendPushToCustomer(cid, payload)),
+    );
+  }
 
   async getPendingActions(customerId: string) {
     if (!customerId) {
@@ -54,9 +214,7 @@ export class NotificationsService {
       captainTeamIds = captainRows.map((r) => r.teamId);
     }
 
-    const managedTeamIds = Array.from(
-      new Set([...ownedTeams.map((t) => t.id), ...captainTeamIds]),
-    );
+    const managedTeamIds = Array.from(new Set([...ownedTeams.map((t) => t.id), ...captainTeamIds]));
 
     // 2. Jalankan 3 query secara paralel
     const [playerInvites, squadJoinRequests, teamEventInvites] = await Promise.all([
@@ -145,9 +303,7 @@ export class NotificationsService {
         subtitle: `Ingin bergabung ke ${req.team?.name ?? 'timmu'} (${req.player?.position ?? 'PLAYER'})`,
         badgeLabel: 'REQUEST SKUAD',
         avatarUrl: req.player?.avatarUrl ?? null,
-        targetHref: req.player?.nickname
-          ? `/p/${encodeURIComponent(req.player.nickname)}`
-          : null,
+        targetHref: req.player?.nickname ? `/p/${encodeURIComponent(req.player.nickname)}` : null,
         meta: {
           membershipId: req.id,
           teamId: req.teamId,
@@ -186,9 +342,7 @@ export class NotificationsService {
     }
 
     // Urutkan dari yang paling baru masuk
-    items.sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-    );
+    items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
     return {
       totalCount: items.length,
@@ -196,3 +350,24 @@ export class NotificationsService {
     };
   }
 }
+
+// contoh penggunaan:
+// void this.notificationsService.sendPushToTeamManagers(
+//   team.id,
+//   {
+//     title: 'Permintaan Gabung Skuad',
+//     body: `${playerName} ingin bergabung ke ${team.name}`,
+//     url: `/t/${team.publicSlug}`,
+//     tag: `join-req-${membership.id}`,
+//   },
+//   customerId,
+// );
+
+// if (targetPlayer.customerId) {
+//   void this.notificationsService.sendPushToCustomer(targetPlayer.customerId, {
+//     title: 'Selamat Datang di Skuad!',
+//     body: `Kamu resmi bergabung ke ${team.name}`,
+//     url: `/t/${team.publicSlug}`,
+//     tag: `team-acc-${membership.id}`,
+//   });
+// }

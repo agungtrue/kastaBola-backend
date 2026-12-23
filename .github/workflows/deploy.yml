@@ -86,6 +86,9 @@ jobs:
             DO_SPACES_KEY=${{ secrets.DO_SPACES_KEY }}
             DO_SPACES_SECRET=${{ secrets.DO_SPACES_SECRET }}
             DO_SPACES_CDN_URL=${{ vars.DO_SPACES_CDN_URL }}
+            VAPID_PUBLIC_KEY=${{ vars.VAPID_PUBLIC_KEY }}
+            VAPID_PRIVATE_KEY=${{ secrets.VAPID_PRIVATE_KEY }}
+            VAPID_SUBJECT=${{ vars.VAPID_SUBJECT }}
             EOF
 
             chmod 600 .env.api.production

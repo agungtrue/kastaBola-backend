@@ -10,11 +10,13 @@ import { PlayersService } from './players.service.js';
 import { Customer } from '../customers/entities/customer.entity.js';
 import { TeamPlayer } from './entities/team_players.entity.js';
 import { AuthModule } from '../auth/auth.module.js';
+import { NotificationsModule } from '../notifications/notifications.module.js';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([Player, Team, TeamPlayer, Match, MatchLineup, MatchEvent, Customer]),
     AuthModule,
+    NotificationsModule,
   ],
   controllers: [PlayersController],
   providers: [PlayersService],

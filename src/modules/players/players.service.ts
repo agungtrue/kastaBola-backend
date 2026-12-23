@@ -30,6 +30,7 @@ import { MatchLineup } from '../matches/entities/match-lineup.entity.js';
 import { MatchEvent } from '../matches/entities/match-event.entity.js';
 import { StorageService } from '../../storage/storage.service.js';
 import { calculateKprRating } from '../../common/utils/kpr-rating.util.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 
 @Injectable()
 export class PlayersService {
@@ -51,6 +52,7 @@ export class PlayersService {
     @InjectRepository(MatchEvent)
     private readonly matchEventRepository: Repository<MatchEvent>,
     private readonly storageService: StorageService,
+    private readonly notificationsService: NotificationsService,
   ) {}
 
   async createPlayer(teamId: string, dto: CreatePlayerDto): Promise<TeamPlayer> {
@@ -110,6 +112,12 @@ export class PlayersService {
   }
 
   async addPlayerToTeam(teamId: string, dto: AddPlayerDto) {
+    // Ambil data tim untuk validasi & kebutuhan payload notifikasi
+    const team = await this.teamRepository.findOne({ where: { id: teamId } });
+    if (!team) {
+      throw new NotFoundException('Tim tidak ditemukan.');
+    }
+
     // 1. Cari akun Customer berdasarkan email / nickname / WhatsApp
     const rawIdentifier = dto.identifier?.trim();
     if (!rawIdentifier) {
@@ -208,7 +216,21 @@ export class PlayersService {
           );
           existingInTeam.role = TeamPlayerRole.CAPTAIN;
         }
-        return await this.teamPlayerRepository.save(existingInTeam);
+        const saved = await this.teamPlayerRepository.save(existingInTeam);
+
+        void this.notificationsService.sendPushToCustomer(customer.id, {
+          title: 'Selamat Datang di Skuad!',
+          body: `Permintaan bergabungmu disetujui. Kamu resmi masuk skuad ${team.name}.`,
+          url: team.publicSlug ? `/t/${team.publicSlug}` : '/',
+          tag: `team-acc-${saved.id}`,
+          data: {
+            type: 'TEAM_JOIN_ACCEPTED',
+            membershipId: saved.id,
+            teamId: team.id,
+          },
+        });
+
+        return saved;
       }
 
       // Jika sebelumnya REJECTED, kirim ulang undangan baru
@@ -216,7 +238,23 @@ export class PlayersService {
       existingInTeam.isActive = false;
       existingInTeam.number = dto.jerseyNumber ?? existingInTeam.number;
       existingInTeam.role = dto.isCaptain ? TeamPlayerRole.CAPTAIN : TeamPlayerRole.PLAYER;
-      return await this.teamPlayerRepository.save(existingInTeam);
+      const saved = await this.teamPlayerRepository.save(existingInTeam);
+
+      void this.notificationsService.sendPushToCustomer(customer.id, {
+        title: 'Undangan Bergabung ke Tim',
+        body: `${team.name} mengundangmu kembali bergabung ke skuad${
+          saved.number ? ` (No. #${saved.number})` : ''
+        }.`,
+        url: team.publicSlug ? `/t/${team.publicSlug}` : '/',
+        tag: `team-invite-${saved.id}`,
+        data: {
+          type: 'TEAM_INVITE_PLAYER',
+          membershipId: saved.id,
+          teamId: team.id,
+        },
+      });
+
+      return saved;
     }
 
     // 7. Simpan sebagai PENDING_PLAYER (menunggu ACC dari pemain)
@@ -229,7 +267,23 @@ export class PlayersService {
       isActive: false,
     });
 
-    return await this.teamPlayerRepository.save(newTeamPlayer);
+    const saved = await this.teamPlayerRepository.save(newTeamPlayer);
+
+    void this.notificationsService.sendPushToCustomer(customer.id, {
+      title: 'Undangan Bergabung ke Tim',
+      body: `${team.name} mengundangmu bergabung ke skuad${
+        saved.number ? ` (No. #${saved.number})` : ''
+      }.`,
+      url: team.publicSlug ? `/t/${team.publicSlug}` : '/',
+      tag: `team-invite-${saved.id}`,
+      data: {
+        type: 'TEAM_INVITE_PLAYER',
+        membershipId: saved.id,
+        teamId: team.id,
+      },
+    });
+
+    return saved;
   }
 
   // A. Pemain melihat undangan masuk dari tim (status = PENDING_PLAYER)
@@ -368,6 +422,8 @@ export class PlayersService {
       );
     }
 
+    const playerName = player.nickname || player.fullName || 'Pemain';
+
     const activeTeamsCount = await this.teamPlayerRepository.count({
       where: { playerId: player.id, isActive: true },
     });
@@ -394,6 +450,24 @@ export class PlayersService {
         existing.status = TeamPlayerStatus.ACTIVE;
         existing.isActive = true;
         await this.teamPlayerRepository.save(existing);
+
+        void this.notificationsService.sendPushToTeamManagers(
+          team.id,
+          {
+            title: 'Pemain Bergabung ke Skuad',
+            body: `${playerName} telah menerima undangan dan bergabung ke ${team.name}.`,
+            url: team.publicSlug ? `/t/${team.publicSlug}` : '/',
+            tag: `team-joined-${existing.id}`,
+            data: {
+              type: 'TEAM_JOINED',
+              membershipId: existing.id,
+              teamId: team.id,
+              playerId: player.id,
+            },
+          },
+          customer.id,
+        );
+
         return {
           status: 'ACTIVE',
           message: 'Tim ini sudah mengundangmu sebelumnya. Kamu langsung bergabung ke skuad!',
@@ -405,6 +479,26 @@ export class PlayersService {
       existing.isActive = false;
       if (preferredNumber) existing.number = preferredNumber;
       await this.teamPlayerRepository.save(existing);
+
+      void this.notificationsService.sendPushToTeamManagers(
+        team.id,
+        {
+          title: 'Permintaan Gabung Skuad',
+          body: `${playerName} mengajukan ulang bergabung ke ${team.name}${
+            preferredNumber ? ` (No. #${preferredNumber})` : ''
+          }.`,
+          url: team.publicSlug ? `/t/${team.publicSlug}` : '/',
+          tag: `join-req-${existing.id}`,
+          data: {
+            type: 'TEAM_JOIN_REQUEST',
+            membershipId: existing.id,
+            teamId: team.id,
+            playerId: player.id,
+          },
+        },
+        customer.id,
+      );
+
       return {
         status: 'PENDING_TEAM',
         message: 'Permintaan bergabung telah dikirim ulang ke kapten tim.',
@@ -420,7 +514,26 @@ export class PlayersService {
       isActive: false,
     });
 
-    await this.teamPlayerRepository.save(joinRequest);
+    const saved = await this.teamPlayerRepository.save(joinRequest);
+
+    void this.notificationsService.sendPushToTeamManagers(
+      team.id,
+      {
+        title: 'Permintaan Gabung Skuad',
+        body: `${playerName} ingin bergabung ke ${team.name}${
+          preferredNumber ? ` (No. #${preferredNumber})` : ''
+        }.`,
+        url: team.publicSlug ? `/t/${team.publicSlug}` : '/',
+        tag: `join-req-${saved.id}`,
+        data: {
+          type: 'TEAM_JOIN_REQUEST',
+          membershipId: saved.id,
+          teamId: team.id,
+          playerId: player.id,
+        },
+      },
+      customer.id,
+    );
 
     return {
       status: 'PENDING_TEAM',

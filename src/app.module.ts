@@ -19,6 +19,7 @@ import { SubscriptionsModule } from './modules/subscriptions/subscriptions.modul
 import { CustomersModule } from './modules/customers/customers.module.js';
 import { StorageModule } from './storage/storage.module.js';
 import { NotificationsModule } from './modules/notifications/notifications.module.js';
+import { AdminModule } from './modules/admin/admin.module.js';
 
 // export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -49,7 +50,8 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
     OrganizersModule,
     SubscriptionsModule,
     NotificationsModule,
-    StorageModule
+    StorageModule,
+    AdminModule,
   ],
   controllers: [AppController],
   providers: [AppService],

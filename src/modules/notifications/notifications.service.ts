@@ -16,7 +16,8 @@ import { SubscribePushDto } from './dto/push-subscription.dto.js';
 export type PendingActionType =
   | 'TEAM_INVITE_PLAYER' // Tim mengundang user (sebagai pemain)
   | 'TEAM_JOIN_REQUEST' // Pemain meminta bergabung ke tim (user sebagai kapten/owner)
-  | 'EVENT_INVITE_TEAM'; // EO mengundang tim ke event (user sebagai kapten/owner)
+  | 'EVENT_INVITE_TEAM' // EO mengundang tim ke event (user sebagai kapten/owner)
+  | 'EVENT_REGISTRATION_PENDING'; // pemain request join open list
 
 export interface PushPayload {
   title: string;
@@ -216,8 +217,25 @@ export class NotificationsService implements OnModuleInit {
 
     const managedTeamIds = Array.from(new Set([...ownedTeams.map((t) => t.id), ...captainTeamIds]));
 
+    // Kondisi query C: undangan via tim (managedTeamIds) ATAU undangan individu Open Match (playerId)
+    const registrationWhere: any[] = [];
+
+    // 1. Undangan untuk TIM yang dikelola user (sebagai Owner / Kapten tim)
+    if (managedTeamIds.length > 0) {
+      registrationWhere.push({
+        teamId: In(managedTeamIds),
+        status: RegistrationStatus.INVITED_TEAM,
+      });
+    }
+
+    // 2. Pendaftaran PENDING masuk ke event milik user ini (sebagai Host / EO)
+    registrationWhere.push({
+      event: { createdById: customerId }, // sesuaikan jika kolom owner-nya berbeda di entity Event
+      status: RegistrationStatus.PENDING,
+    });
+
     // 2. Jalankan 3 query secara paralel
-    const [playerInvites, squadJoinRequests, teamEventInvites] = await Promise.all([
+    const [playerInvites, squadJoinRequests, eventInvites] = await Promise.all([
       // A. Undangan tim masuk untuk pemain ini
       player
         ? this.teamPlayerRepository.find({
@@ -242,15 +260,13 @@ export class NotificationsService implements OnModuleInit {
           })
         : Promise.resolve([]),
 
-      // C. Undangan manual event dari EO untuk tim yang dikelola user
-      managedTeamIds.length > 0
+      // C. Undangan manual event dari EO (bisa untuk tim ATAU individu di Open Match)
+      registrationWhere.length > 0
         ? this.registrationRepository.find({
-            where: {
-              teamId: In(managedTeamIds),
-              status: RegistrationStatus.INVITED_TEAM,
-            },
+            where: registrationWhere,
             relations: {
               team: true,
+              player: true,
               event: { organizer: true },
             },
             order: { createdAt: 'DESC' },
@@ -315,26 +331,58 @@ export class NotificationsService implements OnModuleInit {
       });
     }
 
-    // Format C: Undangan Event EO -> Kapten Tim
-    for (const reg of teamEventInvites) {
+    // Format C: Pendaftaran PENDING masuk ke Event EO ATAU Undangan Event EO -> Tim
+    const seenRegistrationIds = new Set<string>();
+    for (const reg of eventInvites) {
+      if (seenRegistrationIds.has(reg.id)) continue;
+      seenRegistrationIds.add(reg.id);
+
       if (!reg.event || reg.event.status === EventStatus.CANCELLED) continue;
+
+      const isOpenMatch = !reg.teamId || reg.event.eventType === 'OPEN_MATCH';
+      const isPending = reg.status === RegistrationStatus.PENDING;
       const isFree = (reg.amountDue ?? 0) <= 0;
+      const feeLabel = isFree
+        ? 'Gratis'
+        : `HTM Rp ${Number(reg.amountDue).toLocaleString('id-ID')}`;
+      const organizerName = reg.event.organizer?.name ?? 'EO';
+      const applicantName = isOpenMatch
+        ? reg.player?.nickname || reg.player?.fullName || 'Pemain'
+        : reg.team?.name || 'Tim';
+
       items.push({
         id: reg.id,
-        type: 'EVENT_INVITE_TEAM',
-        title: reg.event.title,
-        subtitle: `Tim ${reg.team?.name ?? ''} diundang oleh ${reg.event.organizer?.name ?? 'EO'} • ${
-          isFree ? 'Gratis' : `HTM Rp ${Number(reg.amountDue).toLocaleString('id-ID')}`
-        }`,
-        badgeLabel: 'UNDANGAN EVENT',
-        avatarUrl: reg.event.organizer?.logoUrl ?? reg.team?.logoUrl ?? null,
-        targetHref: reg.event.slug ? `/e/${reg.event.slug}` : null,
+        type: isPending ? 'EVENT_REGISTRATION_PENDING' : 'EVENT_INVITE_TEAM',
+        title: isPending ? applicantName : reg.event.title,
+        subtitle: isPending
+          ? `Mendaftar ke ${reg.event.title} • ${feeLabel}`
+          : `Tim ${reg.team?.name ?? ''} diundang oleh ${organizerName} • ${feeLabel}`,
+        badgeLabel: isPending
+          ? isOpenMatch
+            ? 'ACC OPEN MATCH'
+            : 'ACC PENDAFTAR'
+          : 'UNDANGAN EVENT',
+        avatarUrl: isPending
+          ? ((isOpenMatch ? reg.player?.avatarUrl : reg.team?.logoUrl) ??
+            reg.event.organizer?.logoUrl ??
+            null)
+          : (reg.event.organizer?.logoUrl ?? reg.team?.logoUrl ?? null),
+        targetHref: isPending
+          ? reg.event.slug
+            ? `/e/${reg.event.slug}/manage`
+            : null
+          : reg.event.slug
+            ? `/e/${reg.event.slug}`
+            : null,
         meta: {
           registrationId: reg.id,
           eventId: reg.eventId,
           eventSlug: reg.event.slug,
-          teamId: reg.teamId,
-          teamName: reg.team?.name ?? 'Tim',
+          status: reg.status,
+          isOpenMatch,
+          teamId: reg.teamId ?? null,
+          teamName: reg.team?.name ?? null,
+          playerId: reg.playerId ?? null,
           amountDue: reg.amountDue ?? 0,
         },
         createdAt: reg.createdAt.toISOString(),

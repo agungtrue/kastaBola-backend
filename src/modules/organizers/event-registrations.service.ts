@@ -33,6 +33,7 @@ import { SubscriptionsService } from '../subscriptions/subscriptions.service.js'
 import { CreateSparingDto, SparingCreationMode } from './dto/create-sparing.dto.js';
 import { Match } from '../matches/entities/match.entity.js';
 import { TeamPlayer } from '../players/entities/team_players.entity.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 
 @Injectable()
 export class EventRegistrationsService {
@@ -50,6 +51,7 @@ export class EventRegistrationsService {
     private readonly teamRepGuard: TeamRepresentativeGuard,
     private readonly teamsService: TeamsService,
     private readonly subscriptionsService: SubscriptionsService,
+    private readonly notificationsService: NotificationsService,
   ) {}
 
   // private isTeamBasedEvent(eventType: EventType): boolean {
@@ -167,6 +169,7 @@ export class EventRegistrationsService {
     // Validasi awal sebelum masuk transaksi DB
     let resolvedPlayerId: string | null = null;
     let resolvedTeamId: string | null = null;
+    let applicantName = 'Peserta';
 
     if (isTeamEvent) {
       if (!dto.teamId) {
@@ -177,6 +180,7 @@ export class EventRegistrationsService {
       // Validasi: team.createdById === customerId ATAU role CAPTAIN / MANAGER aktif
       const team = await this.teamRepGuard.verifyTeamRepresentative(customerId, dto.teamId);
       resolvedTeamId = team.id;
+      applicantName = team.name;
     } else {
       // OPEN_MATCH: pastikan customer memiliki profil Player global
       let player = await this.playerRepository.findOne({
@@ -203,78 +207,111 @@ export class EventRegistrationsService {
       }
 
       resolvedPlayerId = player.id;
+      applicantName = player.nickname || player.fullName || 'Pemain';
     }
 
-    return this.dataSource.transaction(async (manager) => {
-      // Kunci baris event agar perhitungan filledSlots bebas race-condition
-      const lockedEvent = await manager.findOne(Event, {
-        where: { id: eventId },
-        lock: { mode: 'pessimistic_write' },
+    const { savedRegistration, targetEvent, initialStatus } = await this.dataSource.transaction(
+      async (manager) => {
+        // Kunci baris event agar perhitungan filledSlots bebas race-condition
+        const lockedEvent = await manager.findOne(Event, {
+          where: { id: eventId },
+          lock: { mode: 'pessimistic_write' },
+        });
+
+        if (!lockedEvent) {
+          throw new NotFoundException('Event tidak ditemukan.');
+        }
+
+        if (lockedEvent.status !== EventStatus.PUBLISHED) {
+          throw new BadRequestException(
+            'Pendaftaran untuk event ini sudah ditutup atau belum dipublikasikan.',
+          );
+        }
+
+        if (lockedEvent.filledSlots >= lockedEvent.maxSlots) {
+          throw new ConflictException('Kuota slot event ini sudah penuh.');
+        }
+
+        // Cek duplikasi pendaftaran aktif
+        const existingReg = await manager.findOne(EventRegistration, {
+          where: isTeamEvent
+            ? {
+                eventId,
+                teamId: resolvedTeamId!,
+                status: In([RegistrationStatus.PENDING, RegistrationStatus.CONFIRMED]),
+              }
+            : {
+                eventId,
+                playerId: resolvedPlayerId!,
+                status: In([RegistrationStatus.PENDING, RegistrationStatus.CONFIRMED]),
+              },
+        });
+
+        if (existingReg) {
+          throw new ConflictException(
+            isTeamEvent
+              ? 'Tim ini sudah terdaftar pada event tersebut.'
+              : 'Kamu sudah terdaftar pada event ini.',
+          );
+        }
+
+        const amountDue = isTeamEvent ? lockedEvent.pricePerTeam : lockedEvent.pricePerSlot;
+
+        // Jika event gratis (HTM 0), langsung CONFIRMED & kunci slot
+        const status = amountDue <= 0 ? RegistrationStatus.CONFIRMED : RegistrationStatus.PENDING;
+
+        const registration = manager.create(EventRegistration, {
+          eventId: lockedEvent.id,
+          registeredById: customerId,
+          playerId: resolvedPlayerId,
+          teamId: resolvedTeamId,
+          status,
+          amountDue,
+          paymentProofUrl: dto.paymentProofUrl ?? null,
+          notes: dto.notes ?? null,
+        });
+
+        const saved = await manager.save(EventRegistration, registration);
+
+        if (status === RegistrationStatus.CONFIRMED) {
+          lockedEvent.filledSlots += 1;
+          await manager.save(Event, lockedEvent);
+        }
+
+        return {
+          savedRegistration: saved,
+          targetEvent: lockedEvent,
+          initialStatus: status,
+        };
+      },
+    );
+
+    // Kirim push notif ke pembuat event setelah transaksi commit
+    // (hindari notif ke diri sendiri jika pembuat event daftar di event-nya sendiri)
+    const eventOwnerId = targetEvent.createdById;
+    if (eventOwnerId && eventOwnerId !== customerId) {
+      const isPending = initialStatus === RegistrationStatus.PENDING;
+      const eventLabel = isTeamEvent ? 'Event' : 'Open List';
+
+      void this.notificationsService.sendPushToCustomer(eventOwnerId, {
+        title: isPending
+          ? `Pendaftar Baru (${eventLabel})`
+          : `Peserta Terkonfirmasi (${eventLabel})`,
+        body: isPending
+          ? `${applicantName} mendaftar ke ${targetEvent.title} dan menunggu ACC.`
+          : `${applicantName} bergabung ke ${targetEvent.title}.`,
+        url: targetEvent.slug ? `/e/${targetEvent.slug}/manage` : '/',
+        tag: `event-reg-${savedRegistration.id}`,
+        data: {
+          type: isPending ? 'EVENT_REGISTRATION_PENDING' : 'EVENT_REGISTRATION_CONFIRMED',
+          registrationId: savedRegistration.id,
+          eventId: targetEvent.id,
+          eventSlug: targetEvent.slug ?? null,
+        },
       });
+    }
 
-      if (!lockedEvent) {
-        throw new NotFoundException('Event tidak ditemukan.');
-      }
-
-      if (lockedEvent.status !== EventStatus.PUBLISHED) {
-        throw new BadRequestException(
-          'Pendaftaran untuk event ini sudah ditutup atau belum dipublikasikan.',
-        );
-      }
-
-      if (lockedEvent.filledSlots >= lockedEvent.maxSlots) {
-        throw new ConflictException('Kuota slot event ini sudah penuh.');
-      }
-
-      // Cek duplikasi pendaftaran aktif
-      const existingReg = await manager.findOne(EventRegistration, {
-        where: isTeamEvent
-          ? {
-              eventId,
-              teamId: resolvedTeamId!,
-              status: In([RegistrationStatus.PENDING, RegistrationStatus.CONFIRMED]),
-            }
-          : {
-              eventId,
-              playerId: resolvedPlayerId!,
-              status: In([RegistrationStatus.PENDING, RegistrationStatus.CONFIRMED]),
-            },
-      });
-
-      if (existingReg) {
-        throw new ConflictException(
-          isTeamEvent
-            ? 'Tim ini sudah terdaftar pada event tersebut.'
-            : 'Kamu sudah terdaftar pada event ini.',
-        );
-      }
-
-      const amountDue = isTeamEvent ? lockedEvent.pricePerTeam : lockedEvent.pricePerSlot;
-
-      // Jika event gratis (HTM 0), langsung CONFIRMED & kunci slot
-      const initialStatus =
-        amountDue <= 0 ? RegistrationStatus.CONFIRMED : RegistrationStatus.PENDING;
-
-      const registration = manager.create(EventRegistration, {
-        eventId: lockedEvent.id,
-        registeredById: customerId,
-        playerId: resolvedPlayerId,
-        teamId: resolvedTeamId,
-        status: initialStatus,
-        amountDue,
-        paymentProofUrl: dto.paymentProofUrl ?? null,
-        notes: dto.notes ?? null,
-      });
-
-      const savedRegistration = await manager.save(EventRegistration, registration);
-
-      if (initialStatus === RegistrationStatus.CONFIRMED) {
-        lockedEvent.filledSlots += 1;
-        await manager.save(Event, lockedEvent);
-      }
-
-      return savedRegistration;
-    });
+    return savedRegistration;
   }
 
   /**
@@ -467,7 +504,7 @@ export class EventRegistrationsService {
   }
 
   async approveRegistration(eventId: string, registrationId: string) {
-    return this.dataSource.transaction(async (manager) => {
+    const { formatted, notifyPayload } = await this.dataSource.transaction(async (manager) => {
       // Kunci baris event agar increment filledSlots aman dari race condition
       const lockedEvent = await manager.findOne(Event, {
         where: { id: eventId },
@@ -491,9 +528,12 @@ export class EventRegistrationsService {
         throw new NotFoundException('Data pendaftaran tidak ditemukan.');
       }
 
-      // Jika sudah CONFIRMED sebelumnya, langsung kembalikan data terformat
+      // Jika sudah CONFIRMED sebelumnya, langsung kembalikan data terformat tanpa kirim notif ulang
       if (registration.status === RegistrationStatus.CONFIRMED) {
-        return this.formatRegistrationItem(registration);
+        return {
+          formatted: this.formatRegistrationItem(registration),
+          notifyPayload: null,
+        };
       }
 
       if (lockedEvent.filledSlots >= lockedEvent.maxSlots) {
@@ -506,7 +546,85 @@ export class EventRegistrationsService {
 
       registration.status = RegistrationStatus.CONFIRMED;
       const saved = await manager.save(EventRegistration, registration);
-      await this.ensureSparingMatchCreated(manager, lockedEvent);
+
+      if (lockedEvent.eventType !== EventType.OPEN_MATCH) {
+        await this.ensureSparingMatchCreated(manager, lockedEvent);
+      }
+
+      const isOpenMatch = lockedEvent.eventType === EventType.OPEN_MATCH;
+      const recipientCustomerId = saved.registeredById;
+
+      return {
+        formatted: this.formatRegistrationItem(saved),
+        notifyPayload: recipientCustomerId
+          ? {
+              customerId: recipientCustomerId,
+              title: isOpenMatch
+                ? 'Pendaftaran Open List Disetujui!'
+                : 'Pendaftaran Event Disetujui!',
+              body: isOpenMatch
+                ? `Kamu resmi masuk daftar peserta ${lockedEvent.title}.`
+                : `Tim ${saved.team?.name ?? 'Kamu'} resmi terdaftar di ${lockedEvent.title}.`,
+              url: lockedEvent.slug ? `/e/${lockedEvent.slug}` : '/',
+              tag: `event-reg-approved-${saved.id}`,
+              data: {
+                type: 'EVENT_REGISTRATION_CONFIRMED',
+                registrationId: saved.id,
+                eventId: lockedEvent.id,
+                eventSlug: lockedEvent.slug ?? null,
+              },
+            }
+          : null,
+      };
+    });
+
+    // Kirim push notif setelah transaksi commit
+    if (notifyPayload) {
+      const { customerId, ...payload } = notifyPayload;
+      void this.notificationsService.sendPushToCustomer(customerId, payload);
+    }
+
+    return formatted;
+  }
+
+  async rejectRegistration(eventId: string, registrationId: string) {
+    return this.dataSource.transaction(async (manager) => {
+      // Kunci baris event agar decrement filledSlots (jika sebelumnya CONFIRMED) aman dari race condition
+      const lockedEvent = await manager.findOne(Event, {
+        where: { id: eventId },
+        lock: { mode: 'pessimistic_write' },
+      });
+
+      if (!lockedEvent) {
+        throw new NotFoundException('Event tidak ditemukan.');
+      }
+
+      const registration = await manager.findOne(EventRegistration, {
+        where: { id: registrationId, eventId },
+        relations: {
+          team: true,
+          player: true,
+          registeredBy: true,
+        },
+      });
+
+      if (!registration) {
+        throw new NotFoundException('Data pendaftaran tidak ditemukan.');
+      }
+
+      // Idempotent: jika sudah REJECTED sebelumnya, langsung kembalikan data terformat
+      if (registration.status === RegistrationStatus.REJECTED) {
+        return this.formatRegistrationItem(registration);
+      }
+
+      // Jika sebelumnya sudah CONFIRMED, kembalikan kuota slot event
+      if (registration.status === RegistrationStatus.CONFIRMED && lockedEvent.filledSlots > 0) {
+        lockedEvent.filledSlots -= 1;
+        await manager.save(Event, lockedEvent);
+      }
+
+      registration.status = RegistrationStatus.REJECTED;
+      const saved = await manager.save(EventRegistration, registration);
 
       return this.formatRegistrationItem(saved);
     });

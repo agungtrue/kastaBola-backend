@@ -122,6 +122,27 @@ export class SubscriptionsService {
     });
   }
 
+  async approveInvoiceAsTrial(invoiceId: string): Promise<SubscriptionInvoice> {
+    return this.dataSource.transaction(async (manager) => {
+      const invoice = await manager.findOne(SubscriptionInvoice, {
+        where: { id: invoiceId },
+        relations: { plan: true },
+      });
+
+      if (!invoice) {
+        throw new NotFoundException('Invoice tidak ditemukan');
+      }
+
+      if (invoice.status === InvoiceStatus.PAID) {
+        throw new BadRequestException('Invoice sudah diproses sebelumnya');
+      }
+
+      return this.activatePaidInvoice(manager, invoice, `TRIAL-${invoice.invoiceNumber}`, {
+        isTrial: true,
+      });
+    });
+  }
+
   async cancelInvoiceByAdmin(
     invoiceId: string,
     adminUserId: string,
@@ -185,9 +206,18 @@ export class SubscriptionsService {
     manager: EntityManager,
     invoice: SubscriptionInvoice,
     paymentRef: string | null,
+    options?: { isTrial?: boolean },
   ): Promise<SubscriptionInvoice> {
+    const isTrial = Boolean(options?.isTrial);
+
     invoice.status = InvoiceStatus.PAID;
     invoice.paidAt = new Date();
+    invoice.isTrial = isTrial;
+
+    if (isTrial) {
+      invoice.amount = 0; // Jaring pengaman ganda agar omzet 100% bersih
+    }
+
     if (paymentRef) {
       invoice.paymentGatewayTxId = paymentRef;
     }
@@ -222,7 +252,7 @@ export class SubscriptionsService {
       createdById: invoice.createdById,
       organizerId: invoice.organizerId,
       planId: plan.id,
-      status: SubsStatus.ACTIVE,
+      status: isTrial ? SubsStatus.TRIAL : SubsStatus.ACTIVE,
       usedPremiumQuota: 0,
       remainingPremiumQuota: quota,
       startDate,
@@ -260,6 +290,7 @@ export class SubscriptionsService {
       totalEvents,
       todayLogins,
       pendingInvoicesCount,
+      trialInvoicesCount,
       paidInvoices,
     ] = await Promise.all([
       this.customerRepository.count(),
@@ -269,8 +300,15 @@ export class SubscriptionsService {
       this.customerRepository.count({
         where: { lastLoginAt: MoreThanOrEqual(startOfTodayWib) },
       }),
-      this.invoiceRepository.count({ where: { status: InvoiceStatus.PENDING } }),
-      this.invoiceRepository.find({ where: { status: InvoiceStatus.PAID } }),
+      this.invoiceRepository.count({
+        where: { status: InvoiceStatus.PENDING },
+      }),
+      this.invoiceRepository.count({
+        where: { status: InvoiceStatus.PAID, isTrial: true },
+      }),
+      this.invoiceRepository.find({
+        where: { status: InvoiceStatus.PAID, isTrial: false },
+      }),
     ]);
 
     const paidRevenue = paidInvoices.reduce((sum, inv) => sum + Number(inv.amount || 0), 0);
@@ -282,6 +320,7 @@ export class SubscriptionsService {
       totalEvents,
       todayLogins,
       pendingInvoicesCount,
+      trialInvoicesCount,
       paidInvoicesCount: paidInvoices.length,
       paidRevenue,
     };
@@ -296,7 +335,9 @@ export class SubscriptionsService {
     const query = this.subsRepository
       .createQueryBuilder('subs')
       .leftJoinAndSelect('subs.plan', 'plan')
-      .where('subs.status = :status', { status: SubsStatus.ACTIVE })
+      .where('subs.status IN (:...statuses)', {
+        statuses: [SubsStatus.ACTIVE, SubsStatus.TRIAL],
+      })
       .andWhere('subs.endDate >= :now', { now });
 
     if (organizerId) {
@@ -308,7 +349,7 @@ export class SubscriptionsService {
       query.andWhere('subs.createdById = :customerId', { customerId });
     }
 
-    return query.getOne();
+    return query.orderBy('subs.endDate', 'DESC').getOne();
   }
 
   // 9. Histori Invoice User
@@ -339,7 +380,9 @@ export class SubscriptionsService {
     const qb = manager
       .createQueryBuilder(Subscription, 'sub')
       .setLock('pessimistic_write')
-      .where('sub.status = :status', { status: SubsStatus.ACTIVE })
+      .where('sub.status IN (:...statuses)', {
+        statuses: [SubsStatus.ACTIVE, SubsStatus.TRIAL],
+      })
       .andWhere('sub.endDate >= :now', { now })
       .andWhere('sub.remainingPremiumQuota > 0')
       .orderBy('sub.endDate', 'ASC') // Pakai paket yang paling cepat habis masa berlakunya dulu

@@ -95,6 +95,17 @@ export class SubscriptionsController {
     );
   }
 
+  @UseGuards(JwtAuthGuard)
+  @Patch('admin/invoices/:invoiceId/approve-trial')
+  // @Roles(UserRole.SUPER_ADMIN)
+  async approveInvoiceAsTrial(
+    @Req() req: any,
+    @Param('invoiceId', ParseUUIDPipe) invoiceId: string,
+  ) {
+    this.ensureStaff(req);
+    return this.subscriptionsService.approveInvoiceAsTrial(invoiceId);
+  }
+
   @Patch('admin/invoices/:invoiceId/cancel')
   // @Roles(UserRole.SUPER_ADMIN)
   cancelInvoice(

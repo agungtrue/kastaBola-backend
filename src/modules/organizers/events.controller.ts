@@ -168,18 +168,12 @@ export class EventsController {
     @Param('id', ParseUUIDPipe) eventId: string,
     @Body() dto: ToggleRegistrationLockDto,
   ) {
-    return this.eventRegistrationsService.toggleRegistrationLock(
-      eventId,
-      dto.isRegistrationLocked,
-    );
+    return this.eventRegistrationsService.toggleRegistrationLock(eventId, dto.isRegistrationLocked);
   }
 
   @Patch(':id/cancel')
   @UseGuards(JwtAuthGuard, EventOwnerGuard)
-  async cancelEvent(
-    @Param('id', ParseUUIDPipe) eventId: string,
-    @Body('reason') reason?: string,
-  ) {
+  async cancelEvent(@Param('id', ParseUUIDPipe) eventId: string, @Body('reason') reason?: string) {
     return this.eventRegistrationsService.cancelEvent(eventId, reason);
   }
 
@@ -190,6 +184,15 @@ export class EventsController {
     @Param('registrationId', ParseUUIDPipe) registrationId: string,
   ) {
     return this.eventRegistrationsService.approveRegistration(eventId, registrationId);
+  }
+
+  @Patch(':id/registrations/:registrationId/reject')
+  @UseGuards(JwtAuthGuard, EventOwnerGuard)
+  async rejectRegistration(
+    @Param('id', ParseUUIDPipe) eventId: string,
+    @Param('registrationId', ParseUUIDPipe) registrationId: string,
+  ) {
+    return this.eventRegistrationsService.rejectRegistration(eventId, registrationId);
   }
 
   @Post(':id/registrations/manual')

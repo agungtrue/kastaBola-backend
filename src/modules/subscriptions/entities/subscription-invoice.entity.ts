@@ -33,6 +33,9 @@ export class SubscriptionInvoice extends BaseEntity {
   @Column({ type: 'enum', enum: InvoiceStatus, default: InvoiceStatus.PENDING })
   status: InvoiceStatus;
 
+  @Column({ type: 'boolean', default: false, name: 'is_trial' })
+  isTrial: boolean;
+
   @Column({ type: 'varchar', length: 100, nullable: true, name: 'payment_gateway_tx_id' })
   paymentGatewayTxId: string | null;
 

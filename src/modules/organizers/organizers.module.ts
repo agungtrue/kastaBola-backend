@@ -36,6 +36,7 @@ import { EventScheduleService } from './event-schedule.service.js';
 import { Match } from '../matches/entities/match.entity.js';
 import { StandingsService } from './standings.service.js';
 import { SubscriptionsModule } from '../subscriptions/subscriptions.module.js';
+import { NotificationsModule } from '../notifications/notifications.module.js';
 
 @Module({
   imports: [
@@ -54,6 +55,7 @@ import { SubscriptionsModule } from '../subscriptions/subscriptions.module.js';
     ]),
     AuthModule,
     SubscriptionsModule,
+    NotificationsModule,
   ],
   controllers: [OrganizersController, EventsController, StandingsController, MatchEngineController],
   providers: [

@@ -5,6 +5,7 @@ export enum PlanType {
 }
 
 export enum SubsStatus {
+  TRIAL = 'TRIAL',
   ACTIVE = 'ACTIVE',
   EXPIRED = 'EXPIRED',
   CANCELLED = 'CANCELLED',

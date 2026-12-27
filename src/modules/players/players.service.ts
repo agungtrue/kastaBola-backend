@@ -579,17 +579,22 @@ export class PlayersService {
 
     const membership = await this.teamPlayerRepository.findOne({
       where: { id: membershipId, teamId },
-      relations: { player: true },
+      relations: { player: true, team: true },
     });
 
     if (!membership || membership.status !== TeamPlayerStatus.PENDING_TEAM) {
       throw new NotFoundException('Permintaan bergabung tidak ditemukan atau sudah diproses.');
     }
 
+    const teamName = membership.team?.name ?? 'Tim';
+    const teamUrl = membership.team?.publicSlug ? `/t/${membership.team.publicSlug}` : '/';
+    const playerCustomerId = membership.player?.customerId;
+
     if (action === 'REJECT') {
       membership.status = TeamPlayerStatus.REJECTED;
       membership.isActive = false;
       await this.teamPlayerRepository.save(membership);
+
       return { status: 'REJECTED', message: 'Permintaan pemain ditolak.' };
     }
 
@@ -612,6 +617,25 @@ export class PlayersService {
     membership.status = TeamPlayerStatus.ACTIVE;
     membership.isActive = true;
     await this.teamPlayerRepository.save(membership);
+
+    // Kirim push notif ke pemain bahwa permintaannya sudah di-ACC
+    if (playerCustomerId) {
+      void this.notificationsService
+        .sendPushToCustomer(playerCustomerId, {
+          title: 'Permintaan Bergabung Disetujui!',
+          body: `Kamu resmi bergabung ke skuad ${teamName}${
+            membership.number ? ` (No. #${membership.number})` : ''
+          }.`,
+          url: teamUrl,
+          tag: `team-join-approved-${membership.id}`,
+          data: {
+            type: 'TEAM_JOIN_APPROVED',
+            membershipId: membership.id,
+            teamId: membership.teamId,
+            teamSlug: membership.team?.publicSlug ?? null,
+          },
+        })
+    }
 
     return {
       status: 'ACTIVE',

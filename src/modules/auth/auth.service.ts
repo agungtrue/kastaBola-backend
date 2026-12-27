@@ -388,13 +388,15 @@ export class AuthService {
     });
 
     const isStatusActive =
-      latestSub?.status === SubsStatus.ACTIVE &&
+      (latestSub?.status === SubsStatus.ACTIVE || latestSub?.status === SubsStatus.TRIAL) &&
       Boolean(latestSub.endDate) &&
       new Date(latestSub.endDate).getTime() > now.getTime();
 
     if (!latestSub || !isStatusActive) {
       return {
         hasActiveSubscription: false,
+        isTrial: false,
+        status: latestSub?.status ?? null,
         planType: null,
         expiresAt: latestSub?.endDate ? new Date(latestSub.endDate).toISOString() : null,
         remainingPremiumQuota: 0,
@@ -407,6 +409,8 @@ export class AuthService {
 
     return {
       hasActiveSubscription: true,
+      isTrial: latestSub.status === SubsStatus.TRIAL,
+      status: latestSub.status,
       planType: latestSub.plan?.type ?? latestSub.plan?.code ?? null,
       expiresAt: new Date(latestSub.endDate).toISOString(),
       remainingPremiumQuota: Number(latestSub.remainingPremiumQuota ?? 0),

@@ -844,6 +844,8 @@ export class PlayersService {
         .createQueryBuilder('m')
         .leftJoin('m.homeTeam', 'homeTeam')
         .leftJoin('m.awayTeam', 'awayTeam')
+        .leftJoin('m.homeSquad', 'homeSquad')
+        .leftJoin('m.awaySquad', 'awaySquad')
         .leftJoin('m.event', 'ev')
         .leftJoin('m.lineups', 'myLineup', 'myLineup.playerId = :playerId', queryParams)
         .select([
@@ -852,6 +854,8 @@ export class PlayersService {
           'm.roundLabel AS "roundLabel"',
           'm.homeTeamId AS "homeTeamId"',
           'm.awayTeamId AS "awayTeamId"',
+          'm.homeSquadId AS "homeSquadId"',
+          'm.awaySquadId AS "awaySquadId"',
           'm.homePlaceholder AS "homePlaceholder"',
           'm.awayPlaceholder AS "awayPlaceholder"',
           'm.homeScore AS "homeScore"',
@@ -866,11 +870,16 @@ export class PlayersService {
           'homeTeam.publicSlug AS "homeTeamSlug"',
           'homeTeam.logoUrl AS "homeTeamLogo"',
           'homeTeam.teamType AS "homeTeamType"',
+          'homeSquad.name AS "homeSquadName"',
+          'homeSquad.color AS "homeSquadColor"',
           'awayTeam.name AS "awayTeamName"',
           'awayTeam.publicSlug AS "awayTeamSlug"',
           'awayTeam.logoUrl AS "awayTeamLogo"',
           'awayTeam.teamType AS "awayTeamType"',
+          'awaySquad.name AS "awaySquadName"',
+          'awaySquad.color AS "awaySquadColor"',
           'myLineup.teamId AS "lineupTeamId"',
+          'myLineup.squadId AS "lineupSquadId"',
         ])
         .where(validMatchFilter, queryParams)
         .andWhere(
@@ -982,6 +991,13 @@ export class PlayersService {
             : m.lineupTeamId === m.awayTeamId
               ? TeamSide.AWAY
               : null;
+      } else if (m.lineupSquadId) {
+        playerSide =
+          m.lineupSquadId === m.homeSquadId
+            ? TeamSide.HOME
+            : m.lineupSquadId === m.awaySquadId
+              ? TeamSide.AWAY
+              : null;
       } else {
         playerSide = evStat.eventTeamSide;
       }
@@ -1034,14 +1050,14 @@ export class PlayersService {
         eventId: m.eventEntityId ?? m.eventId ?? null,
         eventTitle: m.eventTitle ?? null,
         eventSlug: m.eventSlug ?? null,
-        homeTeamName: m.homeTeamName ?? m.homePlaceholder ?? 'HOME',
+        homeTeamName: m.homeTeamName ?? m.homeSquadName ?? m.homePlaceholder ?? 'HOME',
         homeTeamSlug: m.homeTeamSlug ?? null,
         homeTeamLogo: m.homeTeamLogo ?? null,
-        homeTeamType: m.homeTeamType ?? null,
-        awayTeamName: m.awayTeamName ?? m.awayPlaceholder ?? 'AWAY',
+        homeTeamType: m.homeTeamType ?? (m.homeSquadId ? 'OPEN_MATCH_SQUAD' : null),
+        awayTeamName: m.awayTeamName ?? m.awaySquadName ?? m.awayPlaceholder ?? 'AWAY',
         awayTeamSlug: m.awayTeamSlug ?? null,
         awayTeamLogo: m.awayTeamLogo ?? null,
-        awayTeamType: m.awayTeamType ?? null,
+        awayTeamType: m.awayTeamType ?? (m.awaySquadId ? 'OPEN_MATCH_SQUAD' : null),
         homeScore,
         awayScore,
         result,

@@ -20,6 +20,7 @@ import { CustomersModule } from './modules/customers/customers.module.js';
 import { StorageModule } from './storage/storage.module.js';
 import { NotificationsModule } from './modules/notifications/notifications.module.js';
 import { AdminModule } from './modules/admin/admin.module.js';
+import { OpenMatchesModule } from './modules/open-matches/open-matches.module.js';
 
 // export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -52,6 +53,7 @@ import { AdminModule } from './modules/admin/admin.module.js';
     NotificationsModule,
     StorageModule,
     AdminModule,
+    OpenMatchesModule,
   ],
   controllers: [AppController],
   providers: [AppService],

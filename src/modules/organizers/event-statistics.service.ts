@@ -53,15 +53,13 @@ export class EventStatisticsService {
       relations: {
         homeTeam: true,
         awayTeam: true,
+        homeSquad: true,
+        awaySquad: true,
       },
     });
 
-    const activeMatches = matches.filter(
-      (m) => m.status === 'LIVE' || m.status === 'FINISHED',
-    );
-    const verifiedMatchesCount = activeMatches.filter(
-      (m) => m.isVerifiedStats,
-    ).length;
+    const activeMatches = matches.filter((m) => m.status === 'LIVE' || m.status === 'FINISHED');
+    const verifiedMatchesCount = activeMatches.filter((m) => m.isVerifiedStats).length;
 
     if (activeMatches.length === 0) {
       return {
@@ -85,6 +83,7 @@ export class EventStatisticsService {
         relations: {
           player: true,
           team: true,
+          squad: true,
         },
       }),
       this.matchEventRepo.find({
@@ -110,10 +109,7 @@ export class EventStatisticsService {
           }
         | null
         | undefined,
-      teamObj:
-        | { id?: string; name?: string; publicSlug?: string | null }
-        | null
-        | undefined,
+      teamObj: { id?: string; name?: string; publicSlug?: string | null } | null | undefined,
     ): PlayerAggregate => {
       let existing = playerMap.get(playerId);
       if (!existing) {
@@ -150,15 +146,20 @@ export class EventStatisticsService {
 
     // 1. Hitung penampilan, kemenangan tim, dan clean sheet (GK/DF) dari MatchLineup
     for (const l of lineups) {
-      const agg = ensurePlayer(l.playerId, l.player, l.team);
+      const sideObj = l.team ?? l.squad;
+      const agg = ensurePlayer(l.playerId, l.player, sideObj);
       agg.appearances += 1;
 
       const match = matchMap.get(l.matchId);
       if (match && match.status === 'FINISHED') {
         const hs = match.homeScore ?? 0;
         const as = match.awayScore ?? 0;
-        const isHome = l.teamId === match.homeTeamId;
-        const isAway = l.teamId === match.awayTeamId;
+        const isHome = l.teamId
+          ? l.teamId === match.homeTeamId
+          : Boolean(l.squadId && l.squadId === match.homeSquadId);
+        const isAway = l.teamId
+          ? l.teamId === match.awayTeamId
+          : Boolean(l.squadId && l.squadId === match.awaySquadId);
 
         if ((isHome && hs > as) || (isAway && as > hs)) {
           agg.wins += 1;
@@ -176,7 +177,9 @@ export class EventStatisticsService {
     for (const ev of events) {
       const match = matchMap.get(ev.matchId);
       const teamObj =
-        ev.teamSide === TeamSide.HOME ? match?.homeTeam : match?.awayTeam;
+        ev.teamSide === TeamSide.HOME
+          ? (match?.homeTeam ?? match?.homeSquad)
+          : (match?.awayTeam ?? match?.awaySquad);
 
       if (ev.type === MatchEventType.GOAL && ev.scorerPlayerId) {
         const scorer = ensurePlayer(ev.scorerPlayerId, ev.scorer, teamObj);
@@ -196,11 +199,7 @@ export class EventStatisticsService {
         const def = ensurePlayer(ev.targetPlayerId, ev.targetPlayer, teamObj);
         def.blocks += 1;
       } else if (ev.type === MatchEventType.CARD && ev.targetPlayerId) {
-        const carded = ensurePlayer(
-          ev.targetPlayerId,
-          ev.targetPlayer,
-          teamObj,
-        );
+        const carded = ensurePlayer(ev.targetPlayerId, ev.targetPlayer, teamObj);
         if (ev.cardType === CardType.RED) carded.redCards += 1;
         else carded.yellowCards += 1;
       }
@@ -278,11 +277,11 @@ export class EventStatisticsService {
           rank: index + 1,
           playerId: p.playerId,
           playerName: p.playerName,
-          playerSlug: null,
+          playerSlug: p.playerSlug,
           avatarUrl: p.avatarUrl,
           teamId: p.teamId,
           teamName: p.teamName,
-          teamSlug: null,
+          teamSlug: p.teamSlug,
           appearances: p.appearances,
           count: getPrimary(p),
           secondaryCount: getSecondary ? getSecondary(p) : undefined,
@@ -315,7 +314,7 @@ export class EventStatisticsService {
       ),
       discipline: buildLeaderboard(
         allPlayers.filter((p) => p.yellowCards > 0 || p.redCards > 0),
-        (p) => p.yellowCards + p.redCards * 2,
+        (p) => p.yellowCards,
         (p) => p.redCards,
       ),
     };

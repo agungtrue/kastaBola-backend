@@ -27,6 +27,7 @@ import {
   UpdateMatchPeriodDto,
 } from './dto/match-engine.dto.js';
 import { StandingsService } from './standings.service.js';
+import { OpenMatchSquadMember } from '../open-matches/entities/open-match-squad-member.entity.js';
 
 @Injectable()
 export class MatchEngineService {
@@ -79,6 +80,8 @@ export class MatchEngineService {
       relations: {
         homeTeam: true,
         awayTeam: true,
+        homeSquad: true,
+        awaySquad: true,
       },
     });
 
@@ -94,21 +97,85 @@ export class MatchEngineService {
       order: { createdAt: 'ASC' },
     });
 
-    // Ambil nomor punggung dari roster tim aktif untuk ditampilkan di tombol pemain
-    const teamIds = [match.homeTeamId, match.awayTeamId].filter((id): id is string => Boolean(id));
-    const activeRoster =
-      teamIds.length > 0
-        ? await this.teamPlayerRepo.find({
-            where: teamIds.map((teamId) => ({ teamId, isActive: true })),
-            relations: {
-              player: true,
-            },
-          })
-        : [];
+    const isSquadMatch = Boolean(match.homeSquadId || match.awaySquadId);
 
+    // 1. Ambil kandidat roster dari TeamPlayer (FEO/Turnamen) atau OpenMatchSquadMember (Open Match)
+    let homeCandidates: Array<{
+      teamId: string | null;
+      squadId: string | null;
+      playerId: string;
+      playerName: string;
+      avatarUrl: string | null;
+      jerseyNumber: number | null;
+      position: PlayerPosition;
+      isCaptain: boolean;
+    }> = [];
+    let awayCandidates: typeof homeCandidates = [];
     const jerseyMap = new Map<string, number | null>();
-    for (const tp of activeRoster) {
-      jerseyMap.set(`${tp.teamId}:${tp.playerId}`, tp.number ?? null);
+
+    if (isSquadMatch) {
+      const squadIds = [match.homeSquadId, match.awaySquadId].filter((id): id is string =>
+        Boolean(id),
+      );
+      const squadMembers =
+        squadIds.length > 0
+          ? await this.dataSource.getRepository(OpenMatchSquadMember).find({
+              where: { squadId: In(squadIds) },
+              relations: { player: true },
+              order: { createdAt: 'ASC' },
+            })
+          : [];
+
+      const mapSquadCandidate = (m: OpenMatchSquadMember) => ({
+        teamId: m.squadId, // dipakai sebagai side key di MatchFieldController
+        squadId: m.squadId,
+        playerId: m.playerId,
+        playerName: m.player?.fullName ?? m.player?.nickname ?? 'Pemain',
+        avatarUrl: m.player?.avatarUrl ?? null,
+        jerseyNumber: null,
+        position: (m.position ?? m.player?.position ?? PlayerPosition.MF) as PlayerPosition,
+        isCaptain: m.isCaptain,
+      });
+
+      homeCandidates = squadMembers
+        .filter((m) => m.squadId === match.homeSquadId)
+        .map(mapSquadCandidate);
+      awayCandidates = squadMembers
+        .filter((m) => m.squadId === match.awaySquadId)
+        .map(mapSquadCandidate);
+    } else {
+      const teamIds = [match.homeTeamId, match.awayTeamId].filter((id): id is string =>
+        Boolean(id),
+      );
+      const activeRoster =
+        teamIds.length > 0
+          ? await this.teamPlayerRepo.find({
+              where: teamIds.map((teamId) => ({ teamId, isActive: true })),
+              relations: { player: true },
+            })
+          : [];
+
+      for (const tp of activeRoster) {
+        jerseyMap.set(`${tp.teamId}:${tp.playerId}`, tp.number ?? null);
+      }
+
+      const mapRosterCandidate = (tp: TeamPlayer) => ({
+        teamId: tp.teamId,
+        squadId: null,
+        playerId: tp.playerId,
+        playerName: tp.player?.fullName ?? tp.player?.nickname ?? 'Pemain',
+        avatarUrl: tp.player?.avatarUrl ?? null,
+        jerseyNumber: tp.number ?? null,
+        position: (tp.player?.position as PlayerPosition) ?? PlayerPosition.MF,
+        isCaptain: false,
+      });
+
+      homeCandidates = activeRoster
+        .filter((tp) => tp.teamId === match.homeTeamId)
+        .map(mapRosterCandidate);
+      awayCandidates = activeRoster
+        .filter((tp) => tp.teamId === match.awayTeamId)
+        .map(mapRosterCandidate);
     }
 
     const events = await this.matchEventRepo.find({
@@ -123,23 +190,14 @@ export class MatchEngineService {
 
     const mapLineup = (l: MatchLineup) => ({
       id: l.id,
-      teamId: l.teamId,
+      teamId: l.teamId ?? l.squadId,
+      squadId: l.squadId ?? null,
       playerId: l.playerId,
       playerName: l.player?.fullName ?? l.player?.nickname ?? 'Pemain',
       avatarUrl: l.player?.avatarUrl ?? null,
       jerseyNumber: l.jerseyNumber ?? jerseyMap.get(`${l.teamId}:${l.playerId}`) ?? null,
       position: l.position,
       isCaptain: l.isCaptain,
-    });
-
-    const mapRosterCandidate = (tp: TeamPlayer) => ({
-      teamId: tp.teamId,
-      playerId: tp.playerId,
-      playerName: tp.player?.fullName ?? tp.player?.nickname ?? 'Pemain',
-      avatarUrl: tp.player?.avatarUrl ?? null,
-      jerseyNumber: tp.number ?? null,
-      position: (tp.player?.position as PlayerPosition) ?? PlayerPosition.MF,
-      isCaptain: false,
     });
 
     return {
@@ -153,21 +211,33 @@ export class MatchEngineService {
         currentPeriod: match.currentPeriod ?? 'NOT_STARTED',
         periodStartedAt: match.periodStartedAt ?? null,
         elapsedSecondsBeforePause: match.elapsedSecondsBeforePause ?? 0,
-        homeTeamId: match.homeTeamId,
-        homeTeamName: match.homeTeam?.name ?? 'Home',
+        homeTeamId: match.homeTeamId ?? match.homeSquadId,
+        homeTeamName: match.homeTeam?.name ?? match.homeSquad?.name ?? 'Home',
         homeTeamLogo: match.homeTeam?.logoUrl ?? null,
         homeScore: match.homeScore ?? 0,
-        awayTeamId: match.awayTeamId,
-        awayTeamName: match.awayTeam?.name ?? 'Away',
+        awayTeamId: match.awayTeamId ?? match.awaySquadId,
+        awayTeamName: match.awayTeam?.name ?? match.awaySquad?.name ?? 'Away',
         awayTeamLogo: match.awayTeam?.logoUrl ?? null,
         awayScore: match.awayScore ?? 0,
       },
       hasSavedLineup: existingLineups.length > 0,
-      homeLineup: existingLineups.filter((l) => l.teamId === match.homeTeamId).map(mapLineup),
-      awayLineup: existingLineups.filter((l) => l.teamId === match.awayTeamId).map(mapLineup),
+      homeLineup: existingLineups
+        .filter((l) =>
+          isSquadMatch
+            ? Boolean(match.homeSquadId && l.squadId === match.homeSquadId)
+            : Boolean(match.homeTeamId && l.teamId === match.homeTeamId),
+        )
+        .map(mapLineup),
+      awayLineup: existingLineups
+        .filter((l) =>
+          isSquadMatch
+            ? Boolean(match.awaySquadId && l.squadId === match.awaySquadId)
+            : Boolean(match.awayTeamId && l.teamId === match.awayTeamId),
+        )
+        .map(mapLineup),
       rosterCandidates: {
-        home: activeRoster.filter((tp) => tp.teamId === match.homeTeamId).map(mapRosterCandidate),
-        away: activeRoster.filter((tp) => tp.teamId === match.awayTeamId).map(mapRosterCandidate),
+        home: homeCandidates,
+        away: awayCandidates,
       },
       events: events.map((ev) => ({
         id: ev.id,
@@ -327,7 +397,12 @@ export class MatchEngineService {
         throw new NotFoundException('Pertandingan tidak ditemukan.');
       }
 
-      const validTeamIds = new Set([match.homeTeamId, match.awayTeamId].filter(Boolean));
+      const isSquadMatch = Boolean(match.homeSquadId || match.awaySquadId);
+      const validTeamIds = isSquadMatch
+        ? new Set([match.homeSquadId, match.awaySquadId].filter(Boolean))
+        : new Set([match.homeTeamId, match.awayTeamId].filter(Boolean));
+
+      // const validTeamIds = new Set([match.homeTeamId, match.awayTeamId].filter(Boolean));
       const seenPlayerIds = new Set<string>();
       const duplicatePlayerIds = new Set<string>();
 
@@ -362,7 +437,8 @@ export class MatchEngineService {
       const rows = dto.lineups.map((item) =>
         manager.create(MatchLineup, {
           matchId,
-          teamId: item.teamId,
+          teamId: isSquadMatch ? null : item.teamId,
+          squadId: isSquadMatch ? item.teamId : null,
           playerId: item.playerId,
           jerseyNumber: item.jerseyNumber ?? null,
           position: item.position,
@@ -402,7 +478,12 @@ export class MatchEngineService {
         throw new NotFoundException('Pertandingan tidak ditemukan.');
       }
 
-      if (!match.homeTeamId || !match.awayTeamId) {
+      // check open list cases
+      const isSquadMatch = Boolean(match.homeSquadId || match.awaySquadId);
+      const hasHome = isSquadMatch ? Boolean(match.homeSquadId) : Boolean(match.homeTeamId);
+      const hasAway = isSquadMatch ? Boolean(match.awaySquadId) : Boolean(match.awayTeamId);
+
+      if (!hasHome || !hasAway) {
         throw new BadRequestException('Tim bertanding belum lengkap (masih TBD).');
       }
 
@@ -469,9 +550,16 @@ export class MatchEngineService {
         await this.standingsService.advanceKnockoutWinner(eventId, match, undefined, manager);
       }
 
+      if (!isSquadMatch) {
+        if (!isKnockout) {
+          await this.standingsService.recalculateStandings(eventId, manager);
+        } else if (match.status === MatchStatus.FINISHED) {
+          await this.standingsService.advanceKnockoutWinner(eventId, match, undefined, manager);
+        }
+      }
+
       // Sinkronkan status Event induk (PUBLISHED -> LIVE -> COMPLETED)
       await this.standingsService.syncParentEventStatus(event, match.status, manager);
-
     });
 
     return this.getMatchEngineState(eventId, matchId);
@@ -544,7 +632,6 @@ export class MatchEngineService {
 
       // Sinkronkan status Event induk jika laga otomatis dimulai lewat 1-tap event
       await this.standingsService.syncParentEventStatus(event, match.status, manager);
-
     });
 
     return this.getMatchEngineState(eventId, matchId);

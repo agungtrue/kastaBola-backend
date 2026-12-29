@@ -15,7 +15,7 @@ import { GameMode, MatchStatus } from '../../../common/enums/identity.enum.js';
 import { MatchLineup } from './match-lineup.entity.js';
 import { MatchEvent } from './match-event.entity.js';
 import { Event } from '../../organizers/entities/event.entity.js';
-
+import { OpenMatchSquad } from '../../open-matches/entities/open-match-squad.entity.js';
 @Entity('matches')
 @Index(['mode', 'status', 'createdAt'])
 @Index(['homeTeamId', 'status', 'createdAt'])
@@ -119,7 +119,21 @@ export class Match {
   @Column({ type: 'int', default: 0 })
   elapsedSecondsBeforePause: number;
 
-  // Relations
+  @Column({ name: 'home_squad_id', type: 'uuid', nullable: true })
+  homeSquadId: string | null;
+
+  @Column({ name: 'away_squad_id', type: 'uuid', nullable: true })
+  awaySquadId: string | null;
+
+  // Relations:
+  @ManyToOne(() => OpenMatchSquad, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'home_squad_id' })
+  homeSquad: Relation<OpenMatchSquad> | null;
+
+  @ManyToOne(() => OpenMatchSquad, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'away_squad_id' })
+  awaySquad: Relation<OpenMatchSquad> | null;
+
   @ManyToOne(() => Team, (team) => team.homeMatches, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'home_team_id' })
   homeTeam: Relation<Team>;

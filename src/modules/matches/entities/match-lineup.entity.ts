@@ -13,11 +13,13 @@ import { Match } from './match.entity.js';
 import { Team } from '../../teams/entities/team.entity.js';
 import { Player } from '../../players/entities/player.entity.js';
 import { PlayerPosition } from '../../../common/enums/identity.enum.js';
+import { OpenMatchSquad } from '../../open-matches/entities/open-match-squad.entity.js';
 
 @Entity('match_lineups')
 @Unique(['matchId', 'playerId'])
 @Index(['matchId', 'teamId'])
 @Index(['playerId'])
+@Index(['matchId', 'squadId'])
 export class MatchLineup {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -25,8 +27,11 @@ export class MatchLineup {
   @Column({ type: 'uuid' })
   matchId: string;
 
-  @Column({ type: 'uuid' })
-  teamId: string;
+  @Column({ type: 'uuid', nullable: true })
+  teamId: string | null;
+
+  @Column({ name: 'squad_id', type: 'uuid', nullable: true })
+  squadId: string | null;
 
   @Column({ type: 'uuid' })
   playerId: string;
@@ -48,9 +53,13 @@ export class MatchLineup {
   @JoinColumn({ name: 'matchId' })
   match: Relation<Match>;
 
-  @ManyToOne(() => Team, { onDelete: 'CASCADE' })
+  @ManyToOne(() => Team, { onDelete: 'CASCADE', nullable: true })
   @JoinColumn({ name: 'teamId' })
-  team: Relation<Team>;
+  team: Relation<Team> | null;
+
+  @ManyToOne(() => OpenMatchSquad, { onDelete: 'CASCADE', nullable: true })
+  @JoinColumn({ name: 'squad_id' })
+  squad: Relation<OpenMatchSquad> | null;
 
   @ManyToOne(() => Player, (player) => player.lineups, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'playerId' })

@@ -80,6 +80,8 @@ export class EventScheduleService {
       relations: {
         homeTeam: true,
         awayTeam: true,
+        homeSquad: true,
+        awaySquad: true
       },
       order: { matchNumber: 'ASC' },
     });
@@ -978,10 +980,10 @@ export class EventScheduleService {
       round: m.roundLabel,
       time: m.kickoffTime,
       pitch: m.pitchName,
-      homeTeamId: m.homeTeamId,
-      awayTeamId: m.awayTeamId,
-      homeTeam: m.homeTeam?.name ?? m.homePlaceholder ?? 'TBD',
-      awayTeam: m.awayTeam?.name ?? m.awayPlaceholder ?? 'TBD',
+      homeTeamId: m.homeTeamId ?? m.homeSquadId,
+      awayTeamId: m.awayTeamId ?? m.awaySquadId,
+      homeTeam: m.homeTeam?.name ?? m.homeSquad?.name ?? m.homePlaceholder ?? 'TBD',
+      awayTeam: m.awayTeam?.name ?? m.awaySquad?.name ?? m.awayPlaceholder ?? 'TBD',
       homeLogoUrl: m.homeTeam?.logoUrl ?? null,
       awayLogoUrl: m.awayTeam?.logoUrl ?? null,
       homeScore: m.homeScore,
